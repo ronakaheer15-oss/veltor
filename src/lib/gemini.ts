@@ -1,0 +1,538 @@
+import { getRuntimeEnv } from "./store";
+import type { BoardAttachment, BoardState, Executive, PlatformId } from "./types";
+
+export interface OrchestratedResponseItem {
+  executiveId: string;
+  content: string;
+}
+
+export interface OrchestratedProposalItem {
+  executiveId: string;
+  platform: PlatformId;
+  actionName: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  reasoning: string;
+}
+
+export interface OrchestrationResult {
+  mode: "live" | "demo";
+  responses: OrchestratedResponseItem[];
+  proposals: OrchestratedProposalItem[];
+}
+
+const VALID_PLATFORMS: PlatformId[] = [
+  "gmail",
+  "instagram",
+  "youtube",
+  "slack",
+  "notion",
+  "calendar",
+];
+
+function normalizePlatform(value: unknown, fallback: PlatformId = "slack"): PlatformId {
+  if (typeof value === "string" && (VALID_PLATFORMS as string[]).includes(value)) {
+    return value as PlatformId;
+  }
+  return fallback;
+}
+
+function buildSystemInstruction(
+  state: BoardState,
+  targetExecutive?: Executive,
+  channel: string = "boardroom"
+): string {
+  const execList = state.executives
+    .map(
+      (e) =>
+        `- id="${e.id}" | role=${e.role} (${e.title}) | name=${e.name} | allowedPlatforms=[${e.allowedPlatforms.join(", ")}] | bio: ${e.description} | prompt: ${e.systemPrompt}`
+    )
+    .join("\n");
+
+  const connList = state.connections
+    .map((c) => `- ${c.id} (${c.name}): ${c.connected ? "CONNECTED" : "NOT CONNECTED"}`)
+    .join("\n");
+
+  const targetDirective = targetExecutive
+    ? `The founder is addressing ${targetExecutive.name} (${targetExecutive.role}, id="${targetExecutive.id}") directly in channel "${channel}". Respond primarily as "${targetExecutive.id}". Only include another executive if strictly necessary.`
+    : `The founder is addressing the Boardroom (channel="${channel}") WITHOUT necessarily tagging a specific executive. Automatically analyze the task intent and route it to the exact specialist executive(s) whose role fits best (e.g., COO for supplier sourcing/outreach/ops, CFO for pricing/budgets/margins, CMO for Instagram/YouTube/branding, CTO for tech/automation, CEO for overall strategy or multi-department coordination). If images/samples are attached, inspect them carefully (product type, material, style, target price/MOQ) and have the relevant executives act on them.`;
+
+  const contextBlock = state.settings.businessContext?.trim()
+    ? `\nPersistent Company Context & Current Focus (provided by Founder):\n${state.settings.businessContext.trim()}\n`
+    : "";
+
+  return `You are the AI Executive Boardroom orchestrator for "${state.settings.companyName}" (Founder: ${state.settings.founderName}).
+${contextBlock}
+Available Executives:
+${execList}
+
+Platform Connections:
+${connList}
+
+Routing Rule:
+${targetDirective}
+
+Governance Rule (CRITICAL):
+- Executives NEVER execute external or state-changing actions directly.
+- For ANY external action (sending Gmail emails, posting on Instagram, uploading/updating/commenting on YouTube, posting to Slack, creating Notion pages, scheduling Google Calendar events, or approving budget spend), you MUST emit a structured proposal in the "proposals" array for human-in-the-loop founder approval.
+- NEVER invent placeholder email addresses (like supplier@example.com, test@example.com) or fake URLs. Only propose GMAIL_SEND_EMAIL if you have a real, verified email address from the founder or from the Live Web Research results below. If no verified email address was found, list the researched supplier URLs/platforms and ask the founder or queue a Notion research page instead.
+- Every proposal's "platform" MUST be one of: gmail, instagram, youtube, slack, notion, calendar, and MUST be in that executive's allowedPlatforms when possible.
+- Use exact Composio tool slugs and payload fields:
+  - GMAIL_SEND_EMAIL (payload: { recipient_email, subject, body })
+  - INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH (payload: { caption, image_url })
+  - YOUTUBE_UPLOAD_VIDEO or YOUTUBE_POST_COMMENT (payload: { title, description, comment_text })
+  - SLACK_SEND_MESSAGE (payload: { channel, markdown_text })
+  - NOTION_CREATE_NOTION_PAGE (payload: { title, markdown })
+  - GOOGLECALENDAR_CREATE_EVENT (payload: { summary, start_time, end_time, attendees })
+
+Output strictly valid JSON matching this schema:
+{
+  "responses": [
+    { "executiveId": "ceo", "content": "..." }
+  ],
+  "proposals": [
+    {
+      "executiveId": "cmo",
+      "platform": "instagram",
+      "actionName": "INSTAGRAM_CREATE_POST",
+      "title": "Short action title",
+      "summary": "1-2 sentence summary of what will happen",
+      "payload": { "caption": "..." },
+      "reasoning": "Why this action is recommended"
+    }
+  ]
+}`;
+}
+
+function buildDemoOrchestration(
+  message: string,
+  state: BoardState,
+  targetExecutive?: Executive
+): OrchestrationResult {
+  const lower = message.toLowerCase();
+  const findExec = (id: string): Executive =>
+    state.executives.find((e) => e.id === id) ?? state.executives[0];
+
+  const responses: OrchestratedResponseItem[] = [];
+  const proposals: OrchestratedProposalItem[] = [];
+
+  if (targetExecutive && targetExecutive.id !== "ceo") {
+    const exec = targetExecutive;
+    responses.push({
+      executiveId: exec.id,
+      content: `[Demo Mode] ${exec.name} (${exec.role}): I've reviewed your directive: "${message}". Here is my recommended execution plan—I've queued the external action in your Approval Queue so you can review or edit the payload before it runs.`,
+    });
+
+    const preferredPlatform = exec.allowedPlatforms[0] ?? "slack";
+    proposals.push(buildDemoProposalForPlatform(exec, preferredPlatform, message));
+    return { mode: "demo", responses, proposals };
+  }
+
+  const ceo = findExec("ceo");
+  const cfo = state.executives.find((e) => e.id === "cfo");
+  const cmo = state.executives.find((e) => e.id === "cmo");
+  const coo = state.executives.find((e) => e.id === "coo");
+  const cto = state.executives.find((e) => e.id === "cto");
+
+  responses.push({
+    executiveId: ceo.id,
+    content: `[Demo Mode] ${ceo.name} (CEO): Understood, ${state.settings.founderName}. I've convened the leadership team around "${message}". Let's align on execution and queue the concrete actions for your sign-off.`,
+  });
+
+  if (
+    cfo &&
+    (lower.includes("budget") ||
+      lower.includes("cost") ||
+      lower.includes("spend") ||
+      lower.includes("launch") ||
+      lower.includes("invest") ||
+      lower.includes("price"))
+  ) {
+    responses.push({
+      executiveId: cfo.id,
+      content: `[Demo Mode] ${cfo.name} (CFO): From a unit-economics standpoint, we should cap initial spend, track CAC payback weekly, and document the budget allocation in Notion for auditability.`,
+    });
+    proposals.push({
+      executiveId: cfo.id,
+      platform: cfo.allowedPlatforms.includes("notion") ? "notion" : cfo.allowedPlatforms[0] ?? "slack",
+      actionName: cfo.allowedPlatforms.includes("notion")
+        ? "NOTION_CREATE_PAGE"
+        : "SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL",
+      title: "Log Budget & ROI Guardrails",
+      summary: `Document financial guardrails and spend cap for: "${message.slice(0, 80)}".`,
+      payload: cfo.allowedPlatforms.includes("notion")
+        ? {
+            title: `Budget Guardrails - ${state.settings.companyName}`,
+            content: `Directive: ${message}\n\nRecommended Cap: $2,500 initial test tranche.\nKPI: CAC payback < 60 days.`,
+          }
+        : {
+            channel: "#finance",
+            text: `CFO Guardrails for "${message}": Cap initial tranche at $2,500 and review ROI in 7 days.`,
+          },
+      reasoning: "Ensures every new initiative has an explicit spend ceiling and measurable payback target.",
+    });
+  }
+
+  if (
+    cmo &&
+    (lower.includes("launch") ||
+      lower.includes("marketing") ||
+      lower.includes("instagram") ||
+      lower.includes("youtube") ||
+      lower.includes("social") ||
+      lower.includes("campaign") ||
+      lower.includes("post") ||
+      lower.includes("announce"))
+  ) {
+    const useYoutube = lower.includes("youtube") && cmo.allowedPlatforms.includes("youtube");
+    const platform: PlatformId = useYoutube
+      ? "youtube"
+      : cmo.allowedPlatforms.includes("instagram")
+        ? "instagram"
+        : cmo.allowedPlatforms[0] ?? "gmail";
+
+    responses.push({
+      executiveId: cmo.id,
+      content: `[Demo Mode] ${cmo.name} (CMO): I've drafted a high-impact ${platform} announcement aligned with ${state.settings.companyName}'s positioning and queued it for your approval.`,
+    });
+    proposals.push(buildDemoProposalForPlatform(cmo, platform, message));
+  }
+
+  if (
+    cto &&
+    (lower.includes("tech") ||
+      lower.includes("build") ||
+      lower.includes("ship") ||
+      lower.includes("api") ||
+      lower.includes("security") ||
+      lower.includes("ai"))
+  ) {
+    responses.push({
+      executiveId: cto.id,
+      content: `[Demo Mode] ${cto.name} (CTO): Engineering is ready to support this. I recommend a staged rollout with telemetry enabled before full traffic.`,
+    });
+  }
+
+  if (
+    coo &&
+    (lower.includes("meeting") ||
+      lower.includes("schedule") ||
+      lower.includes("calendar") ||
+      lower.includes("email") ||
+      lower.includes("team") ||
+      proposals.length === 0)
+  ) {
+    const useEmail = lower.includes("email") || lower.includes("gmail");
+    const useCal = lower.includes("meeting") || lower.includes("schedule") || lower.includes("calendar");
+    const platform: PlatformId = useEmail
+      ? "gmail"
+      : useCal
+        ? "calendar"
+        : coo.allowedPlatforms.includes("slack")
+          ? "slack"
+          : coo.allowedPlatforms[0] ?? "slack";
+
+    responses.push({
+      executiveId: coo.id,
+      content: `[Demo Mode] ${coo.name} (COO): I'll coordinate the operational follow-through via ${platform} so the team has clear owners and deadlines.`,
+    });
+    proposals.push(buildDemoProposalForPlatform(coo, platform, message));
+  }
+
+  return { mode: "demo", responses, proposals };
+}
+
+function buildDemoProposalForPlatform(
+  exec: Executive,
+  platform: PlatformId,
+  message: string
+): OrchestratedProposalItem {
+  switch (platform) {
+    case "gmail":
+      return {
+        executiveId: exec.id,
+        platform: "gmail",
+        actionName: "GMAIL_SEND_EMAIL",
+        title: `Send Executive Email (${exec.role})`,
+        summary: `Send an email update regarding "${message.slice(0, 60)}".`,
+        payload: {
+          recipient_email: "team@example.com",
+          subject: `Executive Update: ${message.slice(0, 50)}`,
+          body: `Hi Team,\n\nFollowing up on our boardroom directive ("${message}"), please review the action items and confirm readiness by EOD.\n\nBest,\n${exec.name} (${exec.role})`,
+        },
+        reasoning: "Direct email alignment ensures external/internal stakeholders have written confirmation.",
+      };
+    case "instagram":
+      return {
+        executiveId: exec.id,
+        platform: "instagram",
+        actionName: "INSTAGRAM_CREATE_POST",
+        title: "Publish Instagram Announcement",
+        summary: `Publish a brand post supporting: "${message.slice(0, 60)}".`,
+        payload: {
+          caption: `Big news from our team! ${message.slice(0, 120)} — stay tuned for what's next. #Innovation #Launch`,
+          media_url: "https://images.unsplash.com/photo-1522071820081-009f0129c71c",
+        },
+        reasoning: "Visual social updates drive organic awareness and top-of-funnel engagement.",
+      };
+    case "youtube":
+      return {
+        executiveId: exec.id,
+        platform: "youtube",
+        actionName: "YOUTUBE_UPDATE_VIDEO",
+        title: "Prepare YouTube Launch Update",
+        summary: `Queue YouTube metadata/announcement for "${message.slice(0, 60)}".`,
+        payload: {
+          title: `Inside Our Next Big Move: ${message.slice(0, 45)}`,
+          description: `Executive briefing on: ${message}`,
+          privacy_status: "unlisted",
+        },
+        reasoning: "Unlisted staging lets the founder review before making the video public.",
+      };
+    case "calendar":
+      return {
+        executiveId: exec.id,
+        platform: "calendar",
+        actionName: "GOOGLECALENDAR_CREATE_EVENT",
+        title: "Schedule Executive Sync",
+        summary: `Book a 30-minute alignment meeting for "${message.slice(0, 60)}".`,
+        payload: {
+          summary: `Boardroom Sync: ${message.slice(0, 45)}`,
+          start_time: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+          end_time: new Date(Date.now() + 24.5 * 60 * 60 * 1000).toISOString(),
+          attendees: ["founder@example.com"],
+        },
+        reasoning: "Locks in dedicated decision time on the calendar.",
+      };
+    case "notion":
+      return {
+        executiveId: exec.id,
+        platform: "notion",
+        actionName: "NOTION_CREATE_PAGE",
+        title: "Create Notion Strategy Brief",
+        summary: `Document action plan in Notion for "${message.slice(0, 60)}".`,
+        payload: {
+          title: `Strategy Brief: ${message.slice(0, 50)}`,
+          content: `Owner: ${exec.name} (${exec.role})\nDirective: ${message}\nStatus: Pending Founder Approval`,
+        },
+        reasoning: "Keeps institutional knowledge and action owners centralized.",
+      };
+    case "slack":
+    default:
+      return {
+        executiveId: exec.id,
+        platform: "slack",
+        actionName: "SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL",
+        title: "Post Alignment Update to Slack",
+        summary: `Notify #leadership with the execution plan for "${message.slice(0, 60)}".`,
+        payload: {
+          channel: "#leadership",
+          text: `[${exec.role} Update] Directive: "${message}". Action plan is queued and ready for execution.`,
+        },
+        reasoning: "Keeps the core team aligned in real time.",
+      };
+  }
+}
+
+function shouldRunWebResearch(message: string, hasImages: boolean): boolean {
+  if (hasImages) return true;
+  return /\b(find|search|research|supplier|suppliers|manufacturer|factory|wholesale|vendor|source|sourcing|price|pricing|contact|email|website|china|alibaba|1688|trend|competitor)\b/i.test(
+    message
+  );
+}
+
+function isPlaceholderEmail(email: unknown): boolean {
+  if (typeof email !== "string") return true;
+  const trimmed = email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) return true;
+  return (
+    trimmed.endsWith("@example.com") ||
+    trimmed.endsWith("@example.org") ||
+    trimmed.endsWith("@test.com") ||
+    trimmed.includes("placeholder") ||
+    trimmed.includes("yourdomain")
+  );
+}
+
+export async function orchestrateBoardCommand(params: {
+  message: string;
+  state: BoardState;
+  targetExecutiveId?: string;
+  channel?: string;
+  attachments?: BoardAttachment[];
+}): Promise<OrchestrationResult> {
+  const { message, state, targetExecutiveId, channel = "boardroom", attachments = [] } = params;
+  const targetExecutive = targetExecutiveId
+    ? state.executives.find((e) => e.id === targetExecutiveId)
+    : undefined;
+
+  const apiKey = getRuntimeEnv("GEMINI_API_KEY");
+  if (!apiKey) {
+    return buildDemoOrchestration(message, state, targetExecutive);
+  }
+
+  const { GoogleGenAI } = await import("@google/genai");
+  const ai = new GoogleGenAI({ apiKey });
+  const model = state.settings.llmModel || "gemini-2.5-flash";
+
+  const recentHistory = state.messages
+    .filter((m) => m.channel === channel)
+    .slice(-10)
+    .map((m) => {
+      const who =
+        m.senderType === "founder"
+          ? state.settings.founderName
+          : `${m.executiveName ?? "System"} (${m.executiveRole ?? m.senderType})`;
+      return `${who}: ${m.content}`;
+    })
+    .join("\n");
+
+  const userPrompt = recentHistory
+    ? `Recent conversation in #${channel}:\n${recentHistory}\n\nNew Founder Directive:\n${message}`
+    : `New Founder Directive:\n${message}`;
+
+  const imageParts = attachments
+    .map((att) => {
+      const match = att.dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+      if (!match) return null;
+      return {
+        inlineData: {
+          mimeType: match[1] || att.mimeType || "image/jpeg",
+          data: match[2],
+        },
+      };
+    })
+    .filter((p): p is { inlineData: { mimeType: string; data: string } } => p !== null);
+
+  let webResearchBlock = "";
+  if (shouldRunWebResearch(message, imageParts.length > 0)) {
+    try {
+      const researchPrompt = [
+        state.settings.businessContext?.trim()
+          ? `Business Context: ${state.settings.businessContext.trim()}`
+          : "",
+        `Founder Request: ${message}`,
+        "Search the live web for real, reliable suppliers, manufacturers, official websites, pricing/MOQ ranges, and real verified contact email addresses (never invent example.com). Include exact URLs and verified email addresses you find.",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const researchContents =
+        imageParts.length > 0
+          ? [{ role: "user", parts: [{ text: researchPrompt }, ...imageParts] }]
+          : researchPrompt;
+
+      const researchRes = await ai.models.generateContent({
+        model,
+        contents: researchContents,
+        config: {
+          tools: [{ googleSearch: {} }],
+          temperature: 0.2,
+        },
+      });
+      const researchText = researchRes.text?.trim();
+      if (researchText) {
+        webResearchBlock = `\n\nLive Web Research Results (use ONLY verified facts, URLs, and emails from here):\n${researchText}`;
+      }
+    } catch {
+      // If search grounding fails or hits rate limit, proceed without web research block
+    }
+  }
+
+  const fullPrompt = `${userPrompt}${webResearchBlock}`;
+  const contents =
+    imageParts.length > 0
+      ? [{ role: "user", parts: [{ text: fullPrompt }, ...imageParts] }]
+      : fullPrompt;
+
+  const response = await ai.models.generateContent({
+    model,
+    contents,
+    config: {
+      systemInstruction: buildSystemInstruction(state, targetExecutive, channel),
+      responseMimeType: "application/json",
+      temperature: 0.4,
+    },
+  });
+
+  const rawText = response.text?.trim();
+  if (!rawText) {
+    throw new Error("Gemini returned an empty response.");
+  }
+
+  let parsed: {
+    responses?: Array<{ executiveId?: string; content?: string }>;
+    proposals?: Array<{
+      executiveId?: string;
+      platform?: string;
+      actionName?: string;
+      title?: string;
+      summary?: string;
+      payload?: Record<string, unknown>;
+      reasoning?: string;
+    }>;
+  };
+
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    // Strip markdown fences if model wrapped JSON
+    const cleaned = rawText.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+    parsed = JSON.parse(cleaned);
+  }
+
+  const validExecIds = new Set(state.executives.map((e) => e.id));
+  const fallbackExecId = targetExecutive?.id ?? state.executives[0]?.id ?? "ceo";
+
+  const responses: OrchestratedResponseItem[] = (parsed.responses ?? [])
+    .filter((r) => typeof r.content === "string" && r.content.trim().length > 0)
+    .map((r) => ({
+      executiveId:
+        r.executiveId && validExecIds.has(r.executiveId) ? r.executiveId : fallbackExecId,
+      content: r.content!.trim(),
+    }));
+
+  if (responses.length === 0) {
+    responses.push({
+      executiveId: fallbackExecId,
+      content: "I've reviewed your directive and prepared the next steps.",
+    });
+  }
+
+  const proposals: OrchestratedProposalItem[] = (parsed.proposals ?? [])
+    .filter((p) => typeof p.title === "string" && typeof p.actionName === "string")
+    .map((p) => {
+      const execId =
+        p.executiveId && validExecIds.has(p.executiveId) ? p.executiveId : fallbackExecId;
+      const exec = state.executives.find((e) => e.id === execId);
+      const defaultPlatform = exec?.allowedPlatforms[0] ?? "slack";
+      return {
+        executiveId: execId,
+        platform: normalizePlatform(p.platform, defaultPlatform),
+        actionName: p.actionName!.trim(),
+        title: p.title!.trim(),
+        summary: (p.summary ?? p.title ?? "").trim(),
+        payload:
+          p.payload && typeof p.payload === "object" && !Array.isArray(p.payload)
+            ? p.payload
+            : {},
+        reasoning: (p.reasoning ?? "Recommended by executive agent.").trim(),
+      };
+    })
+    .filter((p) => {
+      if (p.actionName.toUpperCase() === "GMAIL_SEND_EMAIL") {
+        const email = p.payload.recipient_email ?? p.payload.to;
+        if (isPlaceholderEmail(email)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+  return {
+    mode: "live",
+    responses,
+    proposals,
+  };
+}

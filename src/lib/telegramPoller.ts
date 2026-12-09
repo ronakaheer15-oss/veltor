@@ -1,0 +1,455 @@
+import { executeProposalAction } from "./composio";
+import { orchestrateBoardCommand } from "./gemini";
+import {
+  addMessage,
+  addMessages,
+  addProposals,
+  readBoardState,
+  updateExecutive,
+  updateProposal,
+} from "./store";
+import {
+  answerTelegramCallback,
+  buildProposalInlineKeyboard,
+  editTelegramMessageText,
+  formatProposalTelegramText,
+  sendTelegramMessage,
+} from "./telegram";
+import type { ApprovalProposal, BoardAttachment, BoardMessage } from "./types";
+
+interface PollerEntry {
+  token: string;
+  offset: number;
+  running: boolean;
+  initialized: boolean;
+  botUsername?: string;
+}
+
+const globalForTelegram = globalThis as unknown as {
+  __telegramPollers?: Map<string, PollerEntry>;
+};
+
+function getPollerMap(): Map<string, PollerEntry> {
+  if (!globalForTelegram.__telegramPollers) {
+    globalForTelegram.__telegramPollers = new Map<string, PollerEntry>();
+  }
+  return globalForTelegram.__telegramPollers;
+}
+
+async function downloadTelegramPhoto(
+  botToken: string,
+  fileId: string
+): Promise<BoardAttachment | null> {
+  try {
+    const fileRes = await fetch(
+      `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`,
+      { cache: "no-store" }
+    );
+    const fileData = (await fileRes.json()) as {
+      ok?: boolean;
+      result?: { file_path?: string };
+    };
+    const filePath = fileData.result?.file_path;
+    if (!fileData.ok || !filePath) return null;
+
+    const dlRes = await fetch(
+      `https://api.telegram.org/file/bot${botToken}/${filePath}`,
+      { cache: "no-store" }
+    );
+    if (!dlRes.ok) return null;
+    const buf = Buffer.from(await dlRes.arrayBuffer());
+    const ext = filePath.split(".").pop()?.toLowerCase() ?? "jpg";
+    const mimeType = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+    return {
+      name: `telegram-sample.${ext}`,
+      mimeType,
+      dataUrl: `data:${mimeType};base64,${buf.toString("base64")}`,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function processTelegramText(opts: {
+  executiveId: string;
+  chatId: string;
+  chatType: string;
+  messageId: number;
+  incomingText: string;
+  botToken: string;
+  botUsername?: string;
+  replyToUsername?: string;
+  attachments?: BoardAttachment[];
+}): Promise<void> {
+  const {
+    executiveId,
+    chatId,
+    chatType,
+    messageId,
+    incomingText,
+    botToken,
+    botUsername,
+    replyToUsername,
+    attachments = [],
+  } = opts;
+
+  const state = await readBoardState();
+  const executive = state.executives.find((e) => e.id === executiveId);
+  if (!executive) return;
+
+  const isGroup = chatType === "group" || chatType === "supergroup";
+
+  if (isGroup) {
+    const lower = incomingText.toLowerCase();
+    const cleanBotUser = (botUsername ?? executive.telegramBotUsername ?? "")
+      .replace(/^@/, "")
+      .toLowerCase();
+    const roleTag = `@${executive.role.toLowerCase()}`;
+    const mentionedThisBot =
+      (cleanBotUser && lower.includes(`@${cleanBotUser}`)) ||
+      lower.includes(roleTag) ||
+      (cleanBotUser &&
+        replyToUsername &&
+        replyToUsername.replace(/^@/, "").toLowerCase() === cleanBotUser);
+
+    // In a group meeting, respond if this specific bot/role was tagged or replied to,
+    // OR if no bot was tagged at all and this is the CEO (board chair).
+    const anyAtMention = /@\w+/.test(lower);
+    if (!mentionedThisBot && (anyAtMention || executive.id !== "ceo")) {
+      return;
+    }
+  } else if (!executive.telegramChatId) {
+    await updateExecutive(executive.id, { telegramChatId: chatId });
+  }
+
+  const channel = isGroup ? "boardroom" : `exec-${executive.id}`;
+  const cleanText = incomingText
+    .replace(/@\w+/g, (m) => m)
+    .trim();
+
+  const founderMsg: BoardMessage = {
+    id: `msg_${Date.now()}_tg_founder`,
+    channel,
+    senderType: "founder",
+    content: `[Telegram${isGroup ? " Group" : ""}] ${cleanText}`,
+    attachments: attachments.length > 0 ? attachments : undefined,
+    timestamp: new Date().toISOString(),
+  };
+
+  const stateWithFounder = await addMessages([founderMsg]);
+
+  const orchestration = await orchestrateBoardCommand({
+    message: cleanText,
+    state: stateWithFounder,
+    targetExecutiveId: isGroup && executive.id === "ceo" ? undefined : executive.id,
+    channel,
+    attachments,
+  });
+
+  const nowBase = Date.now();
+  const createdProposals: ApprovalProposal[] = orchestration.proposals.map(
+    (p, idx) => {
+      const exec = stateWithFounder.executives.find(
+        (e) => e.id === p.executiveId
+      );
+      return {
+        id: `prop_${nowBase}_${idx}`,
+        executiveId: p.executiveId,
+        executiveRole: exec?.role ?? p.executiveId.toUpperCase(),
+        executiveName: exec?.name ?? "Executive",
+        platform: p.platform,
+        actionName: p.actionName,
+        title: p.title,
+        summary: p.summary,
+        payload: p.payload,
+        reasoning: p.reasoning,
+        status: "pending",
+        createdAt: new Date(nowBase + idx).toISOString(),
+      };
+    }
+  );
+
+  const createdMessages: BoardMessage[] = orchestration.responses.map(
+    (r, idx) => {
+      const exec = stateWithFounder.executives.find(
+        (e) => e.id === r.executiveId
+      );
+      const linkedProposalIds = createdProposals
+        .filter((p) => p.executiveId === r.executiveId)
+        .map((p) => p.id);
+
+      return {
+        id: `msg_${nowBase}_${idx}_tg_exec`,
+        channel,
+        senderType: "executive",
+        executiveId: r.executiveId,
+        executiveRole: exec?.role ?? r.executiveId.toUpperCase(),
+        executiveName: exec?.name ?? "Executive",
+        content: r.content,
+        proposalIds: linkedProposalIds.length > 0 ? linkedProposalIds : undefined,
+        timestamp: new Date(nowBase + idx + 1).toISOString(),
+      };
+    }
+  );
+
+  if (createdProposals.length > 0) {
+    await addProposals(createdProposals);
+  }
+  await addMessages(createdMessages);
+
+  const replyLines = createdMessages.map(
+    (m) => `${m.executiveRole ?? executive.role}: ${m.content}`
+  );
+
+  await sendTelegramMessage(
+    botToken,
+    chatId,
+    replyLines.join("\n") || "Directive received.",
+    isGroup ? messageId : undefined
+  );
+
+  for (const proposal of createdProposals) {
+    await sendTelegramMessage(
+      botToken,
+      chatId,
+      formatProposalTelegramText(proposal),
+      isGroup ? messageId : undefined,
+      buildProposalInlineKeyboard(proposal.id)
+    );
+  }
+}
+
+async function processTelegramCallback(opts: {
+  botToken: string;
+  callbackQueryId: string;
+  data: string;
+  chatId: string;
+  messageId: number;
+}): Promise<void> {
+  const { botToken, callbackQueryId, data, chatId, messageId } = opts;
+  const [decision, proposalId] = data.split(":");
+  if ((decision !== "approve" && decision !== "reject") || !proposalId) {
+    await answerTelegramCallback(botToken, callbackQueryId, "Invalid action.");
+    return;
+  }
+
+  const state = await readBoardState();
+  const proposal = state.proposals.find((p) => p.id === proposalId);
+  if (!proposal) {
+    await answerTelegramCallback(botToken, callbackQueryId, "Proposal not found.");
+    return;
+  }
+
+  if (proposal.status !== "pending") {
+    await answerTelegramCallback(
+      botToken,
+      callbackQueryId,
+      `Already ${proposal.status}.`
+    );
+    return;
+  }
+
+  const decidedAt = new Date().toISOString();
+
+  if (decision === "reject") {
+    await updateProposal(proposal.id, { status: "rejected", decidedAt });
+    await addMessage({
+      id: `msg_${Date.now()}_tg_sys`,
+      channel: "boardroom",
+      senderType: "system",
+      content: `${state.settings.founderName} rejected via Telegram: "${proposal.title}" (${proposal.executiveRole} · ${proposal.platform}).`,
+      timestamp: decidedAt,
+    });
+    await answerTelegramCallback(botToken, callbackQueryId, "Rejected.");
+    await editTelegramMessageText(
+      botToken,
+      chatId,
+      messageId,
+      `${formatProposalTelegramText(proposal)}\n\n❌ REJECTED via Telegram`
+    );
+    return;
+  }
+
+  const execution = await executeProposalAction(proposal, state.connections);
+  const nextStatus = execution.success ? "executed" : "failed";
+
+  await updateProposal(proposal.id, {
+    status: nextStatus,
+    decidedAt,
+    executionResult: execution.output,
+  });
+
+  await addMessage({
+    id: `msg_${Date.now()}_tg_sys`,
+    channel: "boardroom",
+    senderType: "system",
+    content: execution.success
+      ? `${state.settings.founderName} approved & executed via Telegram: "${proposal.title}" — ${execution.output}`
+      : `${state.settings.founderName} approved "${proposal.title}" via Telegram, but execution failed: ${execution.output}`,
+    timestamp: decidedAt,
+  });
+
+  await answerTelegramCallback(
+    botToken,
+    callbackQueryId,
+    execution.success ? "Approved & executed!" : "Approved, but execution failed."
+  );
+
+  await editTelegramMessageText(
+    botToken,
+    chatId,
+    messageId,
+    `${formatProposalTelegramText(proposal)}\n\n${
+      execution.success ? "✅ APPROVED & EXECUTED" : "⚠️ EXECUTION FAILED"
+    }: ${execution.output}`
+  );
+}
+
+async function pollLoop(executiveId: string, entry: PollerEntry): Promise<void> {
+  if (!entry.initialized) {
+    try {
+      await fetch(
+        `https://api.telegram.org/bot${entry.token}/deleteWebhook?drop_pending_updates=false`,
+        { method: "POST" }
+      );
+      const meRes = await fetch(
+        `https://api.telegram.org/bot${entry.token}/getMe`,
+        { cache: "no-store" }
+      );
+      if (meRes.ok) {
+        const meData = (await meRes.json()) as {
+          ok?: boolean;
+          result?: { username?: string };
+        };
+        if (meData.ok && meData.result?.username) {
+          entry.botUsername = meData.result.username;
+        }
+      }
+    } catch {
+      // Ignore transient startup error
+    }
+    entry.initialized = true;
+  }
+
+  while (entry.running) {
+    try {
+      const url = `https://api.telegram.org/bot${entry.token}/getUpdates?timeout=20&offset=${entry.offset}`;
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) {
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+
+      const data = (await res.json()) as {
+        ok?: boolean;
+        result?: Array<{
+          update_id: number;
+          callback_query?: {
+            id: string;
+            data?: string;
+            message?: {
+              message_id: number;
+              chat?: { id: number | string };
+            };
+          };
+          message?: {
+            message_id: number;
+            chat?: { id: number | string; type?: string };
+            text?: string;
+            caption?: string;
+            photo?: Array<{ file_id: string }>;
+            reply_to_message?: {
+              from?: { username?: string };
+            };
+          };
+        }>;
+      };
+
+      if (data.ok && Array.isArray(data.result)) {
+        for (const upd of data.result) {
+          entry.offset = Math.max(entry.offset, upd.update_id + 1);
+
+          if (upd.callback_query?.data && upd.callback_query.message?.chat?.id) {
+            await processTelegramCallback({
+              botToken: entry.token,
+              callbackQueryId: upd.callback_query.id,
+              data: upd.callback_query.data,
+              chatId: String(upd.callback_query.message.chat.id),
+              messageId: upd.callback_query.message.message_id,
+            });
+            continue;
+          }
+
+          const msg = upd.message;
+          const photoList = msg?.photo;
+          const largestPhoto = photoList && photoList.length > 0 ? photoList[photoList.length - 1] : undefined;
+          const text =
+            msg?.text?.trim() ||
+            msg?.caption?.trim() ||
+            (largestPhoto ? "Analyze this sample image, find suppliers, and estimate pricing." : "");
+          const chatId = msg?.chat?.id ? String(msg.chat.id) : "";
+          const chatType = msg?.chat?.type ?? "private";
+          if (text && chatId && msg) {
+            const attachments: BoardAttachment[] = [];
+            if (largestPhoto?.file_id) {
+              const att = await downloadTelegramPhoto(entry.token, largestPhoto.file_id);
+              if (att) attachments.push(att);
+            }
+            await processTelegramText({
+              executiveId,
+              chatId,
+              chatType,
+              messageId: msg.message_id,
+              incomingText: text,
+              botToken: entry.token,
+              botUsername: entry.botUsername,
+              replyToUsername: msg.reply_to_message?.from?.username,
+              attachments,
+            });
+          }
+        }
+      }
+    } catch {
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+}
+
+export async function syncTelegramPollers(): Promise<void> {
+  const state = await readBoardState();
+  const pollers = getPollerMap();
+
+  const activeExecIds = new Set<string>();
+
+  for (const exec of state.executives) {
+    const token = exec.telegramBotToken?.trim();
+    if (!token) continue;
+    activeExecIds.add(exec.id);
+
+    const existing = pollers.get(exec.id);
+    if (existing && existing.token === token && existing.running) {
+      continue;
+    }
+
+    if (existing) {
+      existing.running = false;
+    }
+
+    const entry: PollerEntry = {
+      token,
+      offset: 0,
+      running: true,
+      initialized: false,
+      botUsername: exec.telegramBotUsername,
+    };
+    pollers.set(exec.id, entry);
+    void pollLoop(exec.id, entry);
+  }
+
+  for (const [execId, entry] of pollers.entries()) {
+    if (!activeExecIds.has(execId)) {
+      entry.running = false;
+      pollers.delete(execId);
+    }
+  }
+}
