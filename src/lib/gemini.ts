@@ -1,4 +1,9 @@
 import { readComposioLiveContext } from "./composio";
+import {
+  runLiveWebSearchTool,
+  runReadComposioAppTool,
+  runReadWebpageTool,
+} from "./liveDataTools";
 import { getRuntimeEnv } from "./store";
 import type { BoardAttachment, BoardState, Executive, KpiMetric, PlatformId, VendorRecord } from "./types";
 
@@ -490,9 +495,112 @@ export async function orchestrateBoardCommand(params: {
 
   const fullPrompt = `${recentHistory ? `Recent conversation in #${channel}:\n${recentHistory}\n\n` : ""}New Founder Directive:\n${effectiveMessage}${webResearchBlock}`;
   const liveReadBlock = await readComposioLiveContext(state.connections, effectiveMessage);
-  const enrichedPrompt = liveReadBlock
+  let enrichedPrompt = liveReadBlock
     ? `${fullPrompt}\n\nLive Connected Workspace Data (from Composio):\n${liveReadBlock}`
     : fullPrompt;
+
+  // On-demand Live Data Tool Loop (up to 3 rounds of autonomous tool calls)
+  try {
+    const { Type } = await import("@google/genai");
+    const toolDeclarations: Array<import("@google/genai").FunctionDeclaration> = [
+      {
+        name: "search_live_web",
+        description:
+          "Search the live internet for real-time prices, trends, suppliers, competitors, or verified contact emails.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            query: { type: Type.STRING, description: "Search query" },
+          },
+          required: ["query"],
+        },
+      },
+      {
+        name: "read_webpage",
+        description:
+          "Read the full text/markdown content of any public webpage URL (e.g. a supplier site, contact page, or product listing) via Jina Reader.",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            url: { type: Type.STRING, description: "Full https:// URL to read" },
+          },
+          required: ["url"],
+        },
+      },
+      {
+        name: "read_composio_app",
+        description:
+          "Read live data from a connected Composio app (gmail, slack, notion, or calendar).",
+        parameters: {
+          type: Type.OBJECT,
+          properties: {
+            platform: {
+              type: Type.STRING,
+              description: "One of: gmail, slack, notion, calendar",
+            },
+            query: {
+              type: Type.STRING,
+              description: "What to look up in that app",
+            },
+          },
+          required: ["platform", "query"],
+        },
+      },
+    ];
+
+    const gatheredNotes: string[] = [];
+    for (let round = 0; round < 3; round++) {
+      const toolCheckPrompt = `${enrichedPrompt}${
+        gatheredNotes.length > 0
+          ? `\n\nData already gathered:\n${gatheredNotes.join("\n---\n")}`
+          : ""
+      }\n\nIf you need more live data (web search, webpage content, or Composio app reads) to answer accurately without guessing, call a tool now. Otherwise, reply with "READY".`;
+
+      const toolRes = await ai.models.generateContent({
+        model,
+        contents:
+          imageParts.length > 0 && round === 0
+            ? [{ role: "user", parts: [{ text: toolCheckPrompt }, ...imageParts] }]
+            : toolCheckPrompt,
+        config: {
+          tools: [{ functionDeclarations: toolDeclarations }],
+          temperature: 0.2,
+        },
+      });
+
+      const calls = toolRes.functionCalls;
+      if (!calls || calls.length === 0) {
+        break;
+      }
+
+      for (const call of calls) {
+        const args = (call.args ?? {}) as Record<string, unknown>;
+        if (call.name === "search_live_web" && typeof args.query === "string") {
+          const out = await runLiveWebSearchTool(args.query, apiKey, model);
+          gatheredNotes.push(`[search_live_web(${args.query})]:\n${out}`);
+        } else if (call.name === "read_webpage" && typeof args.url === "string") {
+          const out = await runReadWebpageTool(args.url);
+          gatheredNotes.push(`[read_webpage(${args.url})]:\n${out}`);
+        } else if (
+          call.name === "read_composio_app" &&
+          typeof args.platform === "string"
+        ) {
+          const out = await runReadComposioAppTool(
+            state.connections,
+            args.platform,
+            String(args.query ?? "")
+          );
+          gatheredNotes.push(`[read_composio_app(${args.platform})]:\n${out}`);
+        }
+      }
+    }
+
+    if (gatheredNotes.length > 0) {
+      enrichedPrompt = `${enrichedPrompt}\n\nOn-Demand Live Data Retrieved:\n${gatheredNotes.join("\n---\n")}`;
+    }
+  } catch {
+    // Proceed cleanly if tool loop hits rate limit or is unneeded
+  }
 
   const contents =
     imageParts.length > 0
