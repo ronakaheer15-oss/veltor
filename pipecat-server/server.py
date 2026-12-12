@@ -152,7 +152,28 @@ async def run_pipecat_bot(
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "service": "pipecat-voice-sidecar"}
+    return {"ok": True, "service": "pipecat-voice-sidecar", "edge_tts": True}
+
+
+@app.post("/edge-tts")
+async def synthesize_edge_tts(payload: dict):
+    """Zero-key Microsoft Edge TTS synthesis endpoint."""
+    import edge_tts
+    import io
+
+    text = str(payload.get("text", "")).strip()
+    voice = str(payload.get("voice", "en-US-AriaNeural")).strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text is required")
+
+    communicate = edge_tts.Communicate(text[:1500], voice)
+    buf = io.BytesIO()
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            buf.write(chunk["data"])
+    from fastapi.responses import Response
+
+    return Response(content=buf.getvalue(), media_type="audio/mpeg")
 
 
 @app.post("/start-call")

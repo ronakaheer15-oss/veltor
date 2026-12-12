@@ -70,28 +70,13 @@ export async function triggerPipecatBriefingCall(params: {
   const sttKey = getRuntimeEnv("STT_API_KEY");
   const ttsKey = getRuntimeEnv("TTS_API_KEY");
 
-  if (!pipecatUrl) {
-    return {
-      called: false,
-      skippedReason: "missing_pipecat_url",
-      message: "Pipecat Server URL is not configured in Settings.",
-    };
-  }
-  if (!dailyKey || !sttKey || !ttsKey) {
-    return {
-      called: false,
-      skippedReason: "missing_voice_keys",
-      message: "DAILY_API_KEY, STT_API_KEY, and TTS_API_KEY are required in Settings.",
-    };
-  }
-
   if (!force) {
     const cal = await checkFounderCalendarFree(state);
     if (!cal.free) {
       await appendAuditLog({
         id: `audit_${Date.now()}`,
         timestamp: new Date().toISOString(),
-        actor: "Pipecat Caller",
+        actor: "Voice Caller",
         action: "CALL_DEFERRED_BUSY",
         target: "Google Calendar",
         status: "info",
@@ -107,6 +92,49 @@ export async function triggerPipecatBriefingCall(params: {
 
   const exec =
     state.executives.find((e) => e.id === executiveId) ?? state.executives[0];
+
+  // Default zero-key mode: use built-in /call live Web Speech room
+  if (!pipecatUrl || !dailyKey || !sttKey || !ttsKey) {
+    const baseUrl = (
+      boardroomUrl ||
+      process.env.PUBLIC_APP_URL ||
+      process.env.RENDER_EXTERNAL_URL ||
+      "http://localhost:3000"
+    ).replace(/\/$/, "");
+    const roomUrl = `${baseUrl}/call?exec=${encodeURIComponent(exec.id)}`;
+
+    const notifyExec =
+      (exec.telegramBotToken && exec.telegramChatId ? exec : undefined) ??
+      state.executives.find((e) => e.telegramBotToken && e.telegramChatId);
+
+    if (notifyExec?.telegramBotToken && notifyExec?.telegramChatId) {
+      await sendTelegramMessage(
+        notifyExec.telegramBotToken,
+        notifyExec.telegramChatId,
+        `📞 ${exec.role} (${exec.name}) is ready for your live voice briefing (Free Zero-Key Mode).`,
+        undefined,
+        {
+          inline_keyboard: [[{ text: "📞 Join Live Executive Call", url: roomUrl }]],
+        }
+      );
+    }
+
+    await appendAuditLog({
+      id: `audit_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actor: exec.role,
+      action: "VOICE_CALL_STARTED",
+      target: roomUrl,
+      status: "success",
+      details: "Free zero-key /call room link sent.",
+    });
+
+    return {
+      called: true,
+      roomUrl,
+      message: "Live voice briefing room ready (Zero-Key Mode)!",
+    };
+  }
   const pendingCount = state.proposals.filter((p) => p.status === "pending").length;
   const pendingTitles = state.proposals
     .filter((p) => p.status === "pending")
