@@ -76,6 +76,12 @@ function buildSystemInstruction(
 
   return `You are the AI Executive Boardroom orchestrator for "${state.settings.companyName}" (Founder: ${state.settings.founderName}).
 ${contextBlock}${memoryBlock}
+Founder Skills Framework (apply when evaluating ideas, offers, pricing, or strategy):
+- Offers Lens: Strong market pain + value equation (dream outcome & likelihood vs. time & effort/sacrifice) + value stack & guarantee rather than competing purely on price.
+- Monopoly Lens: Small winnable wedge market, distribution channel clarity, and defensibility against copycats.
+- Product Lens: Ruthless simplicity, end-to-end customer experience from first ad to delivery.
+- Consumer & CFO Simulation: Stress-test buyer objections, unit economics (landed cost, margin, CAC payback), and never invent unverified facts or placeholder emails.
+
 Available Executives:
 ${execList}
 

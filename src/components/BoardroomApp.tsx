@@ -15,19 +15,22 @@ import {
   CheckCircle2,
   Clock,
   Database,
+  FlaskConical,
 } from "lucide-react";
-import type { BoardAttachment, BoardState, PlatformId } from "@/lib/types";
+import type { BoardAttachment, BoardState, IdeaSimulation, PlatformId } from "@/lib/types";
 import { BoardroomView } from "./BoardroomView";
 import { DecisionQueueView } from "./DecisionQueueView";
 import { ConnectionsView } from "./ConnectionsView";
 import { SettingsView } from "./SettingsView";
 import { SchedulesView } from "./SchedulesView";
 import { MemoryAuditView } from "./MemoryAuditView";
+import { IdeationLabView } from "./IdeationLabView";
 import { AddExecutiveModal } from "./AddExecutiveModal";
 
 type ActiveTab =
   | "boardroom"
   | "queue"
+  | "ideas"
   | "schedules"
   | "memory"
   | "connections"
@@ -384,6 +387,7 @@ export default function BoardroomApp() {
       Icon: ShieldCheck,
       badge: pendingCount,
     },
+    { id: "ideas", label: "Idea Lab", Icon: FlaskConical },
     { id: "schedules", label: "Schedules", Icon: Clock },
     { id: "memory", label: "Memory & Audit", Icon: Database },
     { id: "connections", label: "Connections", Icon: PlugZap },
@@ -596,6 +600,24 @@ export default function BoardroomApp() {
             <DecisionQueueView
               state={state}
               onDecideProposal={handleDecideProposal}
+            />
+          )}
+
+          {activeTab === "ideas" && (
+            <IdeationLabView
+              state={state}
+              onRefreshState={(next) => setState(next)}
+              onToast={pushToast}
+              onExecuteIdea={async (idea: IdeaSimulation) => {
+                const stepsText = idea.executionRoadmap
+                  .map((r) => `- [${r.ownerRole}] ${r.step}: ${r.action}`)
+                  .join("\n");
+                const directive = `Execute verified idea "${idea.refinedTitle}": ${idea.concept}\n\nRoadmap:\n${stepsText}\n\nQueue the first concrete external actions for my approval.`;
+                await handleSendCommand(directive, undefined, "boardroom");
+                setActiveChannel("boardroom");
+                setActiveTab("boardroom");
+                pushToast("success", "Sent verified idea to Boardroom for execution.");
+              }}
             />
           )}
 

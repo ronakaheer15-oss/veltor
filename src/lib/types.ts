@@ -127,6 +127,50 @@ export interface AuditLogEntry {
   details?: string;
 }
 
+export interface IdeaSimulation {
+  id: string;
+  mode: "validate" | "generate";
+  seedIdea: string;
+  refinedTitle: string;
+  concept: string;
+  verdict: "high-potential" | "needs-pivot" | "risky";
+  feasibilityScore: number;
+  marketDemandScore: number;
+  executionDifficulty: "low" | "medium" | "high";
+  webVerification: {
+    summary: string;
+    sources: Array<{ title: string; url: string }>;
+    competitors: string[];
+    estimatedStartupCost: string;
+    estimatedMargin: string;
+  };
+  simulation: {
+    bestCase: string;
+    baseCase: string;
+    worstCase: string;
+    keyRisks: string[];
+    breakEvenTimeline: string;
+  };
+  boardReview?: {
+    vote: string;
+    offersScore: number;
+    monopolyScore: number;
+    productScore: number;
+    conditions: string[];
+  };
+  consumerPanel?: {
+    buyRate: string;
+    topObjections: string[];
+    whatFlipsNo: string;
+  };
+  executionRoadmap: Array<{
+    step: string;
+    ownerRole: string;
+    action: string;
+  }>;
+  createdAt: string;
+}
+
 export interface BoardState {
   settings: AppSettings;
   executives: Executive[];
@@ -137,4 +181,5 @@ export interface BoardState {
   vendors?: VendorRecord[];
   kpis?: KpiMetric[];
   auditLogs?: AuditLogEntry[];
+  ideas?: IdeaSimulation[];
 }

@@ -7,6 +7,7 @@ import type {
   BoardMessage,
   BoardState,
   Executive,
+  IdeaSimulation,
   KpiMetric,
   PlatformConnection,
   PlatformId,
@@ -172,6 +173,7 @@ function createDefaultState(): BoardState {
     vendors: [],
     kpis: [],
     auditLogs: [],
+    ideas: [],
   };
 }
 
@@ -260,6 +262,7 @@ function withDynamicKeyFlags(state: BoardState): BoardState {
     vendors: Array.isArray(state.vendors) ? state.vendors : [],
     kpis: Array.isArray(state.kpis) ? state.kpis : [],
     auditLogs: Array.isArray(state.auditLogs) ? state.auditLogs : [],
+    ideas: Array.isArray(state.ideas) ? state.ideas : [],
     settings: {
       ...state.settings,
       hasGeminiKey: Boolean(getRuntimeEnv("GEMINI_API_KEY")),
@@ -591,5 +594,19 @@ export async function appendAuditLog(entry: AuditLogEntry): Promise<BoardState> 
   return mutateBoardState((curr) => ({
     ...curr,
     auditLogs: [entry, ...(curr.auditLogs ?? [])].slice(0, 200),
+  }));
+}
+
+export async function addIdeas(items: IdeaSimulation[]): Promise<BoardState> {
+  return mutateBoardState((curr) => ({
+    ...curr,
+    ideas: [...items, ...(curr.ideas ?? [])].slice(0, 50),
+  }));
+}
+
+export async function deleteIdea(id: string): Promise<BoardState> {
+  return mutateBoardState((curr) => ({
+    ...curr,
+    ideas: (curr.ideas ?? []).filter((item) => item.id !== id),
   }));
 }
