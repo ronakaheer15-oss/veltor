@@ -160,10 +160,12 @@ function createDefaultState(): BoardState {
     settings: {
       companyName: "My Company",
       founderName: "Founder",
+      founderPhone: "",
       businessContext: "",
       llmModel: "gemini-2.5-flash",
       hasGeminiKey: Boolean(getRuntimeEnv("GEMINI_API_KEY")),
       hasComposioKey: Boolean(getRuntimeEnv("COMPOSIO_API_KEY")),
+      hasBlandKey: Boolean(getRuntimeEnv("BLAND_API_KEY")),
     },
     executives: DEFAULT_EXECUTIVES,
     proposals: [],
@@ -197,7 +199,9 @@ function parseEnvFile(content: string): Record<string, string> {
   return result;
 }
 
-export function getRuntimeEnv(key: "GEMINI_API_KEY" | "COMPOSIO_API_KEY"): string | undefined {
+export function getRuntimeEnv(
+  key: "GEMINI_API_KEY" | "COMPOSIO_API_KEY" | "BLAND_API_KEY"
+): string | undefined {
   const direct = process.env[key]?.trim();
   if (direct) return direct;
   return undefined;
@@ -207,7 +211,7 @@ async function hydrateEnvFromLocalFile(): Promise<void> {
   try {
     const raw = await fs.readFile(ENV_LOCAL_FILE, "utf8");
     const parsed = parseEnvFile(raw);
-    for (const key of ["GEMINI_API_KEY", "COMPOSIO_API_KEY"] as const) {
+    for (const key of ["GEMINI_API_KEY", "COMPOSIO_API_KEY", "BLAND_API_KEY"] as const) {
       if (!process.env[key] && parsed[key]) {
         process.env[key] = parsed[key];
       }
@@ -220,6 +224,7 @@ async function hydrateEnvFromLocalFile(): Promise<void> {
 export async function persistRuntimeApiKeys(keys: {
   geminiApiKey?: string;
   composioApiKey?: string;
+  blandApiKey?: string;
 }): Promise<void> {
   let existing: Record<string, string> = {};
   try {
@@ -251,6 +256,17 @@ export async function persistRuntimeApiKeys(keys: {
     }
   }
 
+  if (typeof keys.blandApiKey === "string") {
+    const trimmed = keys.blandApiKey.trim();
+    if (trimmed) {
+      process.env.BLAND_API_KEY = trimmed;
+      existing.BLAND_API_KEY = trimmed;
+    } else {
+      delete process.env.BLAND_API_KEY;
+      delete existing.BLAND_API_KEY;
+    }
+  }
+
   const lines = Object.entries(existing).map(([k, v]) => `${k}=${v}`);
   await fs.writeFile(ENV_LOCAL_FILE, lines.join("\n") + (lines.length ? "\n" : ""), "utf8");
 }
@@ -267,6 +283,7 @@ function withDynamicKeyFlags(state: BoardState): BoardState {
       ...state.settings,
       hasGeminiKey: Boolean(getRuntimeEnv("GEMINI_API_KEY")),
       hasComposioKey: Boolean(getRuntimeEnv("COMPOSIO_API_KEY")),
+      hasBlandKey: Boolean(getRuntimeEnv("BLAND_API_KEY")),
     },
   };
 }
@@ -503,7 +520,7 @@ export async function updateConnection(
 }
 
 export async function updateSettings(
-  patch: Partial<Pick<AppSettings, "companyName" | "founderName" | "businessContext" | "llmModel">>
+  patch: Partial<Pick<AppSettings, "companyName" | "founderName" | "founderPhone" | "businessContext" | "llmModel">>
 ): Promise<BoardState> {
   return mutateBoardState((curr) => ({
     ...curr,

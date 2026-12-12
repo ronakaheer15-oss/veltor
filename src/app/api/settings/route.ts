@@ -6,25 +6,30 @@ export async function POST(req: NextRequest) {
     const body = (await req.json()) as {
       companyName?: string;
       founderName?: string;
+      founderPhone?: string;
       businessContext?: string;
       llmModel?: string;
       geminiApiKey?: string;
       composioApiKey?: string;
+      blandApiKey?: string;
     };
 
     if (
       typeof body.geminiApiKey === "string" ||
-      typeof body.composioApiKey === "string"
+      typeof body.composioApiKey === "string" ||
+      typeof body.blandApiKey === "string"
     ) {
       await persistRuntimeApiKeys({
         geminiApiKey: body.geminiApiKey,
         composioApiKey: body.composioApiKey,
+        blandApiKey: body.blandApiKey,
       });
     }
 
     const patch: Partial<{
       companyName: string;
       founderName: string;
+      founderPhone: string;
       businessContext: string;
       llmModel: string;
     }> = {};
@@ -34,6 +39,9 @@ export async function POST(req: NextRequest) {
     }
     if (typeof body.founderName === "string" && body.founderName.trim()) {
       patch.founderName = body.founderName.trim();
+    }
+    if (typeof body.founderPhone === "string") {
+      patch.founderPhone = body.founderPhone.trim();
     }
     if (typeof body.businessContext === "string") {
       patch.businessContext = body.businessContext.trim();

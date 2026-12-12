@@ -77,10 +77,12 @@ export interface PlatformConnection {
 export interface AppSettings {
   companyName: string;
   founderName: string;
+  founderPhone?: string;
   businessContext?: string;
   llmModel: string;
   hasGeminiKey: boolean;
   hasComposioKey: boolean;
+  hasBlandKey?: boolean;
 }
 
 export interface ScheduleItem {

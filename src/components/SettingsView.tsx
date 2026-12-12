@@ -19,10 +19,12 @@ interface SettingsViewProps {
   onSaveSettings: (payload: {
     companyName?: string;
     founderName?: string;
+    founderPhone?: string;
     businessContext?: string;
     llmModel?: string;
     geminiApiKey?: string;
     composioApiKey?: string;
+    blandApiKey?: string;
   }) => Promise<void>;
 }
 
@@ -40,12 +42,15 @@ const GEMINI_MODELS = [
 export function SettingsView({ state, onSaveSettings }: SettingsViewProps) {
   const [companyName, setCompanyName] = useState(state.settings.companyName);
   const [founderName, setFounderName] = useState(state.settings.founderName);
+  const [founderPhone, setFounderPhone] = useState(state.settings.founderPhone ?? "");
   const [businessContext, setBusinessContext] = useState(state.settings.businessContext ?? "");
   const [llmModel, setLlmModel] = useState(state.settings.llmModel);
   const [geminiApiKey, setGeminiApiKey] = useState("");
   const [composioApiKey, setComposioApiKey] = useState("");
+  const [blandApiKey, setBlandApiKey] = useState("");
   const [showGemini, setShowGemini] = useState(false);
   const [showComposio, setShowComposio] = useState(false);
+  const [showBland, setShowBland] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
 
@@ -56,6 +61,10 @@ export function SettingsView({ state, onSaveSettings }: SettingsViewProps) {
   useEffect(() => {
     setFounderName(state.settings.founderName);
   }, [state.settings.founderName]);
+
+  useEffect(() => {
+    setFounderPhone(state.settings.founderPhone ?? "");
+  }, [state.settings.founderPhone]);
 
   useEffect(() => {
     setBusinessContext(state.settings.businessContext ?? "");
@@ -73,13 +82,16 @@ export function SettingsView({ state, onSaveSettings }: SettingsViewProps) {
       await onSaveSettings({
         companyName: companyName.trim() || undefined,
         founderName: founderName.trim() || undefined,
+        founderPhone: founderPhone.trim(),
         businessContext: businessContext.trim(),
         llmModel,
         geminiApiKey: geminiApiKey.trim() || undefined,
         composioApiKey: composioApiKey.trim() || undefined,
+        blandApiKey: blandApiKey.trim() || undefined,
       });
       setGeminiApiKey("");
       setComposioApiKey("");
+      setBlandApiKey("");
       setSavedBanner(true);
       setTimeout(() => setSavedBanner(false), 3500);
     } finally {
@@ -148,6 +160,18 @@ export function SettingsView({ state, onSaveSettings }: SettingsViewProps) {
                   value={founderName}
                   onChange={(e) => setFounderName(e.target.value)}
                   placeholder="Founder"
+                  className="w-full rounded-lg border border-white/10 bg-[#07090e] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                  Founder Phone Number (for Bland AI Calls)
+                </label>
+                <input
+                  type="tel"
+                  value={founderPhone}
+                  onChange={(e) => setFounderPhone(e.target.value)}
+                  placeholder="+9198XXXXXXXX"
                   className="w-full rounded-lg border border-white/10 bg-[#07090e] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
                 />
               </div>
@@ -286,6 +310,48 @@ export function SettingsView({ state, onSaveSettings }: SettingsViewProps) {
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
                 >
                   {showComposio ? (
+                    <EyeOff className="h-4 w-4" />
+                  ) : (
+                    <Eye className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* BLAND_API_KEY */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-medium text-zinc-300">
+                  BLAND_API_KEY (Outbound Phone Briefings)
+                </label>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium border ${
+                    state.settings.hasBlandKey
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                      : "border-zinc-700 bg-zinc-800 text-zinc-400"
+                  }`}
+                >
+                  {state.settings.hasBlandKey ? "Configured (Calls Ready)" : "Optional"}
+                </span>
+              </div>
+              <div className="relative">
+                <input
+                  type={showBland ? "text" : "password"}
+                  value={blandApiKey}
+                  onChange={(e) => setBlandApiKey(e.target.value)}
+                  placeholder={
+                    state.settings.hasBlandKey
+                      ? "•••••••••••••••••••••••• (enter new key to replace)"
+                      : "org_... (from app.bland.ai)"
+                  }
+                  className="w-full rounded-lg border border-white/10 bg-[#07090e] pl-3 pr-10 py-2 text-sm font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowBland((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+                >
+                  {showBland ? (
                     <EyeOff className="h-4 w-4" />
                   ) : (
                     <Eye className="h-4 w-4" />

@@ -9,6 +9,7 @@ import {
   upsertVendor,
 } from "./store";
 import { notifyProposalOnTelegram } from "./telegram";
+import { triggerBlandBriefingCall } from "./voiceCall";
 import type { ApprovalProposal, BoardAttachment, BoardMessage, ScheduleItem } from "./types";
 
 const globalForScheduler = globalThis as unknown as {
@@ -145,6 +146,16 @@ export async function runScheduledTask(schedule: ScheduleItem): Promise<void> {
 
   await addMessages(createdMessages);
   await persistOrchestrationMemory(orchestration.memoryUpdates);
+
+  if (/\b(call me|phone call|bland|voice briefing|ring me)\b/i.test(schedule.prompt)) {
+    const latestSummary = createdMessages.map((m) => `${m.executiveRole}: ${m.content}`).join(" ");
+    await triggerBlandBriefingCall({
+      state: await readBoardState(),
+      executiveId: schedule.executiveId ?? "ceo",
+      force: false,
+      customBriefing: latestSummary.slice(0, 800),
+    });
+  }
 
   await appendAuditLog({
     id: `audit_${Date.now()}`,

@@ -297,10 +297,12 @@ export default function BoardroomApp() {
   const handleSaveSettings = async (payload: {
     companyName?: string;
     founderName?: string;
+    founderPhone?: string;
     businessContext?: string;
     llmModel?: string;
     geminiApiKey?: string;
     composioApiKey?: string;
+    blandApiKey?: string;
   }) => {
     try {
       const res = await fetch("/api/settings", {
