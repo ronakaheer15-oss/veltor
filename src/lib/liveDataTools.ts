@@ -1,6 +1,67 @@
 import { readComposioLiveContext } from "./composio";
 import type { PlatformConnection, PlatformId } from "./types";
 
+export interface WebSearchHit {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export async function searchDuckDuckGo(query: string): Promise<WebSearchHit[]> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    const res = await fetch(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+      {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        },
+        signal: controller.signal,
+        cache: "no-store",
+      }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const html = await res.text();
+
+    const hits: WebSearchHit[] = [];
+    const linkRegex = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    const snippetRegex = /<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi;
+    const snippets: string[] = [];
+    let sMatch: RegExpExecArray | null;
+    while ((sMatch = snippetRegex.exec(html)) !== null) {
+      snippets.push(sMatch[1].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim());
+    }
+
+    let lMatch: RegExpExecArray | null;
+    let idx = 0;
+    while ((lMatch = linkRegex.exec(html)) !== null && hits.length < 6) {
+      let rawUrl = lMatch[1];
+      const uddg = rawUrl.match(/uddg=([^&]+)/);
+      if (uddg) {
+        try {
+          rawUrl = decodeURIComponent(uddg[1]);
+        } catch {
+          // keep rawUrl
+        }
+      }
+      const title = lMatch[2].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+      if (rawUrl.startsWith("http") && title) {
+        hits.push({
+          title,
+          url: rawUrl,
+          snippet: snippets[idx] ?? "",
+        });
+      }
+      idx++;
+    }
+    return hits;
+  } catch {
+    return [];
+  }
+}
+
 export async function runLiveWebSearchTool(
   query: string,
   geminiApiKey: string,
@@ -17,10 +78,17 @@ export async function runLiveWebSearchTool(
         temperature: 0.2,
       },
     });
-    return res.text?.trim() || "No live web results returned.";
-  } catch (err) {
-    return `Web search error: ${err instanceof Error ? err.message : String(err)}`;
+    const txt = res.text?.trim();
+    if (txt) return txt;
+  } catch {
+    // Fall back to DuckDuckGo live web search on 429 or search quota limits
   }
+
+  const hits = await searchDuckDuckGo(query);
+  if (hits.length === 0) return "No live web results returned.";
+  return hits
+    .map((h, i) => `${i + 1}. ${h.title}\nURL: ${h.url}\n${h.snippet}`)
+    .join("\n\n");
 }
 
 export async function runReadWebpageTool(url: string): Promise<string> {

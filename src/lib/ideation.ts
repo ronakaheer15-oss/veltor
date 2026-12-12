@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { searchDuckDuckGo } from "./liveDataTools";
 import { getRuntimeEnv } from "./store";
 import type { BoardState, IdeaSimulation } from "./types";
 
@@ -92,9 +93,21 @@ export async function runIdeationAndSimulation(params: {
         groundedSources.push({ title: title ?? uri, url: uri });
       }
     }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Live internet verification failed: ${msg}`);
+  } catch {
+    // Gemini googleSearch hit quota/429 — seamlessly fall back to DuckDuckGo live web search
+    const ddgQuery =
+      mode === "validate"
+        ? `${seedIdea} market demand competitors pricing`
+        : `${state.settings.companyName} ${focusArea || "trending clothing brand growth ideas"} 2026`;
+    const hits = await searchDuckDuckGo(ddgQuery);
+    if (hits.length > 0) {
+      webResearchText = hits
+        .map((h, i) => `${i + 1}. ${h.title} (${h.url}): ${h.snippet}`)
+        .join("\n");
+      for (const h of hits) {
+        groundedSources.push({ title: h.title, url: h.url });
+      }
+    }
   }
 
   const founderSkillBlock = await loadFounderSkillsContext();
@@ -161,14 +174,26 @@ Return strictly valid JSON:
   ]
 }`;
 
-  const simRes = await ai.models.generateContent({
-    model,
-    contents: simPrompt,
-    config: {
-      responseMimeType: "application/json",
-      temperature: 0.35,
-    },
-  });
+  let simRes;
+  try {
+    simRes = await ai.models.generateContent({
+      model,
+      contents: simPrompt,
+      config: {
+        responseMimeType: "application/json",
+        temperature: 0.35,
+      },
+    });
+  } catch {
+    simRes = await ai.models.generateContent({
+      model: "gemini-2.5-flash-lite",
+      contents: simPrompt,
+      config: {
+        responseMimeType: "application/json",
+        temperature: 0.35,
+      },
+    });
+  }
 
   const rawText = simRes.text?.trim();
   if (!rawText) {
