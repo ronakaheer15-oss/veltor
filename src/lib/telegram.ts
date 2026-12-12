@@ -16,12 +16,20 @@ export interface TelegramReplyMarkup {
   inline_keyboard: TelegramInlineButton[][];
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 export async function sendTelegramMessage(
   botToken: string,
   chatId: string,
   text: string,
   replyToMessageId?: number,
-  replyMarkup?: TelegramReplyMarkup
+  replyMarkup?: TelegramReplyMarkup,
+  parseMode?: "HTML"
 ): Promise<TelegramSendResult> {
   const token = botToken.trim();
   const targetChat = chatId.trim();
@@ -36,6 +44,7 @@ export async function sendTelegramMessage(
       body: JSON.stringify({
         chat_id: targetChat,
         text: text.slice(0, 4000),
+        ...(parseMode ? { parse_mode: parseMode } : {}),
         ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       }),
@@ -122,18 +131,31 @@ export async function setTelegramWebhook(
 }
 
 export function formatProposalTelegramText(proposal: ApprovalProposal): string {
-  const payloadPreview = JSON.stringify(proposal.payload, null, 2).slice(0, 1200);
+  const entries = Object.entries(proposal.payload ?? {})
+    .slice(0, 4)
+    .map(([k, v]) => {
+      const val = typeof v === "string" ? v : JSON.stringify(v);
+      const shortVal = val.length > 160 ? `${val.slice(0, 157)}...` : val;
+      return `• ${k}: ${shortVal}`;
+    });
+
   return [
-    `[${proposal.executiveRole} • ${proposal.executiveName}] Approval Request`,
-    `Title: ${proposal.title}`,
-    `Platform: ${proposal.platform.toUpperCase()} (${proposal.actionName})`,
-    `Summary: ${proposal.summary}`,
-    `Reason: ${proposal.reasoning}`,
+    `📋 [${proposal.executiveRole}] ${proposal.title}`,
+    `Platform: ${proposal.platform.toUpperCase()}`,
+    proposal.summary,
+    ...(entries.length > 0 ? ["", ...entries] : []),
     "",
-    `Payload:\n${payloadPreview}`,
-    "",
-    `ID: ${proposal.id} (Reply to this message to edit)`,
+    `ID: ${proposal.id} (Reply to edit)`,
   ].join("\n");
+}
+
+export function formatExecutiveReplyTelegram(
+  role: string,
+  name: string,
+  content: string
+): string {
+  const compact = content.trim().slice(0, 800);
+  return `<b>${escapeHtml(role)} · ${escapeHtml(name)}</b>\n${escapeHtml(compact)}`;
 }
 
 export function buildProposalInlineKeyboard(proposalId: string): TelegramReplyMarkup {

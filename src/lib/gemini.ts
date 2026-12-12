@@ -64,9 +64,10 @@ function buildSystemInstruction(
     .map((c) => `- ${c.id} (${c.name}): ${c.connected ? "CONNECTED" : "NOT CONNECTED"}`)
     .join("\n");
 
-  const targetDirective = targetExecutive
-    ? `The founder is addressing ${targetExecutive.name} (${targetExecutive.role}, id="${targetExecutive.id}") directly in channel "${channel}". Respond primarily as "${targetExecutive.id}". Only include another executive if strictly necessary.`
-    : `The founder is addressing the Boardroom (channel="${channel}") WITHOUT necessarily tagging a specific executive. Automatically analyze the task intent and route it to the exact specialist executive(s) whose role fits best (e.g., COO for supplier sourcing/outreach/ops, CFO for pricing/budgets/margins, CMO for Instagram/YouTube/branding, CTO for tech/automation, CEO for overall strategy or multi-department coordination). If images/samples are attached, inspect them carefully (product type, material, style, target price/MOQ) and have the relevant executives act on them.`;
+  const targetDirective =
+    targetExecutive && targetExecutive.id !== "ceo"
+      ? `The founder is addressing ${targetExecutive.name} (${targetExecutive.role}, id="${targetExecutive.id}") directly in channel "${channel}". Respond primarily as "${targetExecutive.id}".`
+      : `The founder is addressing the Boardroom / CEO (channel="${channel}"). Analyze the task and include SEPARATE responses in "responses" from EVERY relevant executive whose domain is involved (e.g., CEO for strategy/coordination, COO for suppliers/sourcing/ops, CFO for pricing/budgets/margins, CMO for Instagram/YouTube/marketing, CTO for tech/automation). Do NOT only reply as CEO when the task needs multiple team members!`;
 
   const contextBlock = state.settings.businessContext?.trim()
     ? `\nPersistent Company Context & Current Focus (provided by Founder):\n${state.settings.businessContext.trim()}\n`
@@ -108,6 +109,9 @@ Governance Rule (CRITICAL):
   - SLACK_SEND_MESSAGE (payload: { channel, markdown_text })
   - NOTION_CREATE_NOTION_PAGE (payload: { title, markdown })
   - GOOGLECALENDAR_CREATE_EVENT (payload: { summary, start_time, end_time, attendees })
+
+Output Style Rule:
+- Keep every executive's "content" crisp, scannable, and concise (max 2-4 short sentences or bullet points; never write long walls of text).
 
 Output strictly valid JSON matching this schema:
 {

@@ -12,6 +12,7 @@ import {
   answerTelegramCallback,
   buildProposalInlineKeyboard,
   editTelegramMessageText,
+  formatExecutiveReplyTelegram,
   formatProposalTelegramText,
   sendTelegramMessage,
 } from "./telegram";
@@ -291,21 +292,54 @@ async function processTelegramText(opts: {
   }
   await addMessages(createdMessages);
 
-  const replyLines = createdMessages.map(
-    (m) => `${m.executiveRole ?? executive.role}: ${m.content}`
-  );
-
-  await sendTelegramMessage(
-    botToken,
-    chatId,
-    replyLines.join("\n") || "Directive received.",
-    isGroup ? messageId : undefined
-  );
-
-  for (const proposal of createdProposals) {
+  if (createdMessages.length === 0) {
     await sendTelegramMessage(
       botToken,
       chatId,
+      "Directive received.",
+      isGroup ? messageId : undefined
+    );
+  } else {
+    for (const m of createdMessages) {
+      const msgExec = stateWithFounder.executives.find(
+        (e) => e.id === m.executiveId
+      );
+      const targetToken = msgExec?.telegramBotToken?.trim() || botToken;
+      const targetChat = isGroup
+        ? chatId
+        : msgExec?.telegramBotToken?.trim() && msgExec?.telegramChatId?.trim()
+          ? msgExec.telegramChatId.trim()
+          : chatId;
+
+      await sendTelegramMessage(
+        targetToken,
+        targetChat,
+        formatExecutiveReplyTelegram(
+          m.executiveRole ?? executive.role,
+          m.executiveName ?? executive.name,
+          m.content
+        ),
+        isGroup ? messageId : undefined,
+        undefined,
+        "HTML"
+      );
+    }
+  }
+
+  for (const proposal of createdProposals) {
+    const propExec = stateWithFounder.executives.find(
+      (e) => e.id === proposal.executiveId
+    );
+    const targetToken = propExec?.telegramBotToken?.trim() || botToken;
+    const targetChat = isGroup
+      ? chatId
+      : propExec?.telegramBotToken?.trim() && propExec?.telegramChatId?.trim()
+        ? propExec.telegramChatId.trim()
+        : chatId;
+
+    await sendTelegramMessage(
+      targetToken,
+      targetChat,
       formatProposalTelegramText(proposal),
       isGroup ? messageId : undefined,
       buildProposalInlineKeyboard(proposal.id)
