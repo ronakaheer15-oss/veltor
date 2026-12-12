@@ -77,12 +77,14 @@ export interface PlatformConnection {
 export interface AppSettings {
   companyName: string;
   founderName: string;
-  founderPhone?: string;
+  pipecatServerUrl?: string;
   businessContext?: string;
   llmModel: string;
   hasGeminiKey: boolean;
   hasComposioKey: boolean;
-  hasBlandKey?: boolean;
+  hasDailyKey?: boolean;
+  hasSttKey?: boolean;
+  hasTtsKey?: boolean;
 }
 
 export interface ScheduleItem {

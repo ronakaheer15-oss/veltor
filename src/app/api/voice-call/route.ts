@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readBoardState } from "@/lib/store";
-import { triggerBlandBriefingCall } from "@/lib/voiceCall";
+import { triggerPipecatBriefingCall } from "@/lib/voiceCall";
 
 export async function POST(req: NextRequest) {
   try {
@@ -11,11 +11,12 @@ export async function POST(req: NextRequest) {
     };
 
     const state = await readBoardState();
-    const result = await triggerBlandBriefingCall({
+    const result = await triggerPipecatBriefingCall({
       state,
       executiveId: body.executiveId,
       force: Boolean(body.force),
       customBriefing: body.customBriefing,
+      boardroomUrl: req.nextUrl.origin,
     });
 
     if (!result.called && result.skippedReason !== "calendar_busy") {
@@ -24,7 +25,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ result, state: await readBoardState() });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : "Failed to initiate voice call";
+    const msg = error instanceof Error ? error.message : "Failed to start Pipecat call";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

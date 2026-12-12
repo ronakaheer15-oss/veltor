@@ -160,12 +160,14 @@ function createDefaultState(): BoardState {
     settings: {
       companyName: "My Company",
       founderName: "Founder",
-      founderPhone: "",
+      pipecatServerUrl: "",
       businessContext: "",
       llmModel: "gemini-2.5-flash",
       hasGeminiKey: Boolean(getRuntimeEnv("GEMINI_API_KEY")),
       hasComposioKey: Boolean(getRuntimeEnv("COMPOSIO_API_KEY")),
-      hasBlandKey: Boolean(getRuntimeEnv("BLAND_API_KEY")),
+      hasDailyKey: Boolean(getRuntimeEnv("DAILY_API_KEY")),
+      hasSttKey: Boolean(getRuntimeEnv("STT_API_KEY")),
+      hasTtsKey: Boolean(getRuntimeEnv("TTS_API_KEY")),
     },
     executives: DEFAULT_EXECUTIVES,
     proposals: [],
@@ -200,7 +202,12 @@ function parseEnvFile(content: string): Record<string, string> {
 }
 
 export function getRuntimeEnv(
-  key: "GEMINI_API_KEY" | "COMPOSIO_API_KEY" | "BLAND_API_KEY"
+  key:
+    | "GEMINI_API_KEY"
+    | "COMPOSIO_API_KEY"
+    | "DAILY_API_KEY"
+    | "STT_API_KEY"
+    | "TTS_API_KEY"
 ): string | undefined {
   const direct = process.env[key]?.trim();
   if (direct) return direct;
@@ -211,7 +218,13 @@ async function hydrateEnvFromLocalFile(): Promise<void> {
   try {
     const raw = await fs.readFile(ENV_LOCAL_FILE, "utf8");
     const parsed = parseEnvFile(raw);
-    for (const key of ["GEMINI_API_KEY", "COMPOSIO_API_KEY", "BLAND_API_KEY"] as const) {
+    for (const key of [
+      "GEMINI_API_KEY",
+      "COMPOSIO_API_KEY",
+      "DAILY_API_KEY",
+      "STT_API_KEY",
+      "TTS_API_KEY",
+    ] as const) {
       if (!process.env[key] && parsed[key]) {
         process.env[key] = parsed[key];
       }
@@ -224,7 +237,9 @@ async function hydrateEnvFromLocalFile(): Promise<void> {
 export async function persistRuntimeApiKeys(keys: {
   geminiApiKey?: string;
   composioApiKey?: string;
-  blandApiKey?: string;
+  dailyApiKey?: string;
+  sttApiKey?: string;
+  ttsApiKey?: string;
 }): Promise<void> {
   let existing: Record<string, string> = {};
   try {
@@ -234,36 +249,24 @@ export async function persistRuntimeApiKeys(keys: {
     existing = {};
   }
 
-  if (typeof keys.geminiApiKey === "string") {
-    const trimmed = keys.geminiApiKey.trim();
-    if (trimmed) {
-      process.env.GEMINI_API_KEY = trimmed;
-      existing.GEMINI_API_KEY = trimmed;
-    } else {
-      delete process.env.GEMINI_API_KEY;
-      delete existing.GEMINI_API_KEY;
-    }
-  }
+  const envMap: Array<[string | undefined, "GEMINI_API_KEY" | "COMPOSIO_API_KEY" | "DAILY_API_KEY" | "STT_API_KEY" | "TTS_API_KEY"]> = [
+    [keys.geminiApiKey, "GEMINI_API_KEY"],
+    [keys.composioApiKey, "COMPOSIO_API_KEY"],
+    [keys.dailyApiKey, "DAILY_API_KEY"],
+    [keys.sttApiKey, "STT_API_KEY"],
+    [keys.ttsApiKey, "TTS_API_KEY"],
+  ];
 
-  if (typeof keys.composioApiKey === "string") {
-    const trimmed = keys.composioApiKey.trim();
-    if (trimmed) {
-      process.env.COMPOSIO_API_KEY = trimmed;
-      existing.COMPOSIO_API_KEY = trimmed;
-    } else {
-      delete process.env.COMPOSIO_API_KEY;
-      delete existing.COMPOSIO_API_KEY;
-    }
-  }
-
-  if (typeof keys.blandApiKey === "string") {
-    const trimmed = keys.blandApiKey.trim();
-    if (trimmed) {
-      process.env.BLAND_API_KEY = trimmed;
-      existing.BLAND_API_KEY = trimmed;
-    } else {
-      delete process.env.BLAND_API_KEY;
-      delete existing.BLAND_API_KEY;
+  for (const [val, envName] of envMap) {
+    if (typeof val === "string") {
+      const trimmed = val.trim();
+      if (trimmed) {
+        process.env[envName] = trimmed;
+        existing[envName] = trimmed;
+      } else {
+        delete process.env[envName];
+        delete existing[envName];
+      }
     }
   }
 
@@ -283,7 +286,9 @@ function withDynamicKeyFlags(state: BoardState): BoardState {
       ...state.settings,
       hasGeminiKey: Boolean(getRuntimeEnv("GEMINI_API_KEY")),
       hasComposioKey: Boolean(getRuntimeEnv("COMPOSIO_API_KEY")),
-      hasBlandKey: Boolean(getRuntimeEnv("BLAND_API_KEY")),
+      hasDailyKey: Boolean(getRuntimeEnv("DAILY_API_KEY")),
+      hasSttKey: Boolean(getRuntimeEnv("STT_API_KEY")),
+      hasTtsKey: Boolean(getRuntimeEnv("TTS_API_KEY")),
     },
   };
 }
@@ -520,7 +525,7 @@ export async function updateConnection(
 }
 
 export async function updateSettings(
-  patch: Partial<Pick<AppSettings, "companyName" | "founderName" | "founderPhone" | "businessContext" | "llmModel">>
+  patch: Partial<Pick<AppSettings, "companyName" | "founderName" | "pipecatServerUrl" | "businessContext" | "llmModel">>
 ): Promise<BoardState> {
   return mutateBoardState((curr) => ({
     ...curr,

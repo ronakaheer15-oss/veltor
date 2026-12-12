@@ -217,6 +217,25 @@ async function processTelegramText(opts: {
     await updateExecutive(executive.id, { telegramChatId: chatId });
   }
 
+  // Allow triggering a free Pipecat WebRTC call directly from Telegram (/call or "call me")
+  if (/^\/call\b|\b(call me|start voice call|voice call)\b/i.test(incomingText)) {
+    const { triggerPipecatBriefingCall } = await import("./voiceCall");
+    const callRes = await triggerPipecatBriefingCall({
+      state,
+      executiveId: executive.id,
+      force: true,
+    });
+    if (!callRes.called) {
+      await sendTelegramMessage(
+        botToken,
+        chatId,
+        `Could not start Pipecat call: ${callRes.message}`,
+        isGroup ? messageId : undefined
+      );
+    }
+    return;
+  }
+
   const channel = isGroup ? "boardroom" : `exec-${executive.id}`;
   const cleanText = incomingText
     .replace(/@\w+/g, (m) => m)

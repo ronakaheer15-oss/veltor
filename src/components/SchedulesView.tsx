@@ -21,9 +21,9 @@ interface SchedulesViewProps {
 
 const PRESETS = [
   {
-    title: "24/7 Monitor & Free-Slot Phone Briefing",
+    title: "24/7 Monitor & Free-Slot Voice Briefing",
     prompt:
-      "Check Gmail, Vendors, and Idea Lab for business updates and new verified ideas, check Google Calendar to see if I am free, and call me via Bland AI with a briefing when I am free.",
+      "Check Gmail, Vendors, and Idea Lab for business updates and new verified ideas, check Google Calendar to see if I am free, and start a Pipecat WebRTC briefing call when I am free.",
     intervalMinutes: 60,
   },
   {
@@ -72,7 +72,10 @@ export function SchedulesView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to place call.");
       if (data.state) onRefreshState(data.state);
-      onToast("success", data.result?.message || "Bland AI briefing call started!");
+      if (data.result?.roomUrl) {
+        window.open(data.result.roomUrl, "_blank", "noopener,noreferrer");
+      }
+      onToast("success", data.result?.message || "Pipecat call room ready!");
     } catch (err) {
       onToast("error", err instanceof Error ? err.message : "Call failed.");
     } finally {
@@ -160,10 +163,10 @@ export function SchedulesView({
             </div>
             <div>
               <h1 className="text-base font-semibold text-zinc-100">
-                Proactive Schedules &amp; 24/7 Phone Briefings
+                Proactive Schedules &amp; 24/7 Pipecat Briefings
               </h1>
               <p className="text-xs text-zinc-400">
-                Automate recurring briefings, inbox checks, and Bland AI phone calls when you&apos;re free on Google Calendar.
+                Automate recurring briefings, inbox checks, and free Pipecat WebRTC voice calls when you&apos;re free on Google Calendar.
               </p>
             </div>
           </div>

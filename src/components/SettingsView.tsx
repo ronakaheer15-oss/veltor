@@ -19,12 +19,14 @@ interface SettingsViewProps {
   onSaveSettings: (payload: {
     companyName?: string;
     founderName?: string;
-    founderPhone?: string;
+    pipecatServerUrl?: string;
     businessContext?: string;
     llmModel?: string;
     geminiApiKey?: string;
     composioApiKey?: string;
-    blandApiKey?: string;
+    dailyApiKey?: string;
+    sttApiKey?: string;
+    ttsApiKey?: string;
   }) => Promise<void>;
 }
 
@@ -42,15 +44,17 @@ const GEMINI_MODELS = [
 export function SettingsView({ state, onSaveSettings }: SettingsViewProps) {
   const [companyName, setCompanyName] = useState(state.settings.companyName);
   const [founderName, setFounderName] = useState(state.settings.founderName);
-  const [founderPhone, setFounderPhone] = useState(state.settings.founderPhone ?? "");
+  const [pipecatServerUrl, setPipecatServerUrl] = useState(state.settings.pipecatServerUrl ?? "");
   const [businessContext, setBusinessContext] = useState(state.settings.businessContext ?? "");
   const [llmModel, setLlmModel] = useState(state.settings.llmModel);
   const [geminiApiKey, setGeminiApiKey] = useState("");
   const [composioApiKey, setComposioApiKey] = useState("");
-  const [blandApiKey, setBlandApiKey] = useState("");
+  const [dailyApiKey, setDailyApiKey] = useState("");
+  const [sttApiKey, setSttApiKey] = useState("");
+  const [ttsApiKey, setTtsApiKey] = useState("");
   const [showGemini, setShowGemini] = useState(false);
   const [showComposio, setShowComposio] = useState(false);
-  const [showBland, setShowBland] = useState(false);
+  const [showDaily, setShowDaily] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
 
@@ -63,8 +67,8 @@ export function SettingsView({ state, onSaveSettings }: SettingsViewProps) {
   }, [state.settings.founderName]);
 
   useEffect(() => {
-    setFounderPhone(state.settings.founderPhone ?? "");
-  }, [state.settings.founderPhone]);
+    setPipecatServerUrl(state.settings.pipecatServerUrl ?? "");
+  }, [state.settings.pipecatServerUrl]);
 
   useEffect(() => {
     setBusinessContext(state.settings.businessContext ?? "");
@@ -82,16 +86,20 @@ export function SettingsView({ state, onSaveSettings }: SettingsViewProps) {
       await onSaveSettings({
         companyName: companyName.trim() || undefined,
         founderName: founderName.trim() || undefined,
-        founderPhone: founderPhone.trim(),
+        pipecatServerUrl: pipecatServerUrl.trim(),
         businessContext: businessContext.trim(),
         llmModel,
         geminiApiKey: geminiApiKey.trim() || undefined,
         composioApiKey: composioApiKey.trim() || undefined,
-        blandApiKey: blandApiKey.trim() || undefined,
+        dailyApiKey: dailyApiKey.trim() || undefined,
+        sttApiKey: sttApiKey.trim() || undefined,
+        ttsApiKey: ttsApiKey.trim() || undefined,
       });
       setGeminiApiKey("");
       setComposioApiKey("");
-      setBlandApiKey("");
+      setDailyApiKey("");
+      setSttApiKey("");
+      setTtsApiKey("");
       setSavedBanner(true);
       setTimeout(() => setSavedBanner(false), 3500);
     } finally {
@@ -165,13 +173,13 @@ export function SettingsView({ state, onSaveSettings }: SettingsViewProps) {
               </div>
               <div>
                 <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-                  Founder Phone Number (for Bland AI Calls)
+                  Pipecat Server URL (Free WebRTC Voice Calls)
                 </label>
                 <input
-                  type="tel"
-                  value={founderPhone}
-                  onChange={(e) => setFounderPhone(e.target.value)}
-                  placeholder="+9198XXXXXXXX"
+                  type="url"
+                  value={pipecatServerUrl}
+                  onChange={(e) => setPipecatServerUrl(e.target.value)}
+                  placeholder="https://your-pipecat.onrender.com"
                   className="w-full rounded-lg border border-white/10 bg-[#07090e] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
                 />
               </div>
@@ -318,45 +326,73 @@ export function SettingsView({ state, onSaveSettings }: SettingsViewProps) {
               </div>
             </div>
 
-            {/* BLAND_API_KEY */}
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
+            {/* Pipecat WebRTC + STT + TTS */}
+            <div className="space-y-3 pt-2 border-t border-white/[0.06]">
+              <div className="flex items-center justify-between">
                 <label className="text-xs font-medium text-zinc-300">
-                  BLAND_API_KEY (Outbound Phone Briefings)
+                  Pipecat Voice Keys (Daily WebRTC + STT + TTS)
                 </label>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-medium border ${
-                    state.settings.hasBlandKey
+                    state.settings.hasDailyKey &&
+                    state.settings.hasSttKey &&
+                    state.settings.hasTtsKey
                       ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
                       : "border-zinc-700 bg-zinc-800 text-zinc-400"
                   }`}
                 >
-                  {state.settings.hasBlandKey ? "Configured (Calls Ready)" : "Optional"}
+                  {state.settings.hasDailyKey &&
+                  state.settings.hasSttKey &&
+                  state.settings.hasTtsKey
+                    ? "Configured (Free WebRTC Ready)"
+                    : "Optional"}
                 </span>
               </div>
+
               <div className="relative">
                 <input
-                  type={showBland ? "text" : "password"}
-                  value={blandApiKey}
-                  onChange={(e) => setBlandApiKey(e.target.value)}
+                  type={showDaily ? "text" : "password"}
+                  value={dailyApiKey}
+                  onChange={(e) => setDailyApiKey(e.target.value)}
                   placeholder={
-                    state.settings.hasBlandKey
-                      ? "•••••••••••••••••••••••• (enter new key to replace)"
-                      : "org_... (from app.bland.ai)"
+                    state.settings.hasDailyKey
+                      ? "DAILY_API_KEY: •••••••••••• (replace)"
+                      : "DAILY_API_KEY (from dashboard.daily.co)"
                   }
-                  className="w-full rounded-lg border border-white/10 bg-[#07090e] pl-3 pr-10 py-2 text-sm font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
+                  className="w-full rounded-lg border border-white/10 bg-[#07090e] pl-3 pr-10 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
                 />
                 <button
                   type="button"
-                  onClick={() => setShowBland((v) => !v)}
+                  onClick={() => setShowDaily((v) => !v)}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
                 >
-                  {showBland ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
+                  {showDaily ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="password"
+                  value={sttApiKey}
+                  onChange={(e) => setSttApiKey(e.target.value)}
+                  placeholder={
+                    state.settings.hasSttKey
+                      ? "STT_API_KEY: •••••••• (replace)"
+                      : "STT_API_KEY (e.g. Deepgram)"
+                  }
+                  className="w-full rounded-lg border border-white/10 bg-[#07090e] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
+                />
+                <input
+                  type="password"
+                  value={ttsApiKey}
+                  onChange={(e) => setTtsApiKey(e.target.value)}
+                  placeholder={
+                    state.settings.hasTtsKey
+                      ? "TTS_API_KEY: •••••••• (replace)"
+                      : "TTS_API_KEY (e.g. Cartesia)"
+                  }
+                  className="w-full rounded-lg border border-white/10 bg-[#07090e] px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
+                />
               </div>
             </div>
           </section>

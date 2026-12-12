@@ -1,10 +1,11 @@
 import { readComposioLiveContext } from "./composio";
 import { appendAuditLog, getRuntimeEnv } from "./store";
+import { sendTelegramMessage } from "./telegram";
 import type { BoardState } from "./types";
 
 export interface VoiceCallResult {
   called: boolean;
-  callId?: string;
+  roomUrl?: string;
   skippedReason?: string;
   message: string;
 }
@@ -22,7 +23,6 @@ export async function checkFounderCalendarFree(
     if (!rawCal) return { free: true };
 
     const nowMs = Date.now();
-    // Look for ISO start/end pairs in the returned calendar JSON snippet
     const startMatches = Array.from(
       rawCal.matchAll(/"start":\{"dateTime":"([^"]+)"\}[\s\S]{0,160}?"end":\{"dateTime":"([^"]+)"\}/g)
     );
@@ -44,28 +44,44 @@ export async function checkFounderCalendarFree(
   }
 }
 
-export async function triggerBlandBriefingCall(params: {
+export async function triggerPipecatBriefingCall(params: {
   state: BoardState;
   executiveId?: string;
   force?: boolean;
   customBriefing?: string;
+  boardroomUrl?: string;
 }): Promise<VoiceCallResult> {
-  const { state, executiveId = "ceo", force = false, customBriefing } = params;
-  const blandKey = getRuntimeEnv("BLAND_API_KEY");
-  const phone = state.settings.founderPhone?.trim();
+  const {
+    state,
+    executiveId = "ceo",
+    force = false,
+    customBriefing,
+    boardroomUrl,
+  } = params;
 
-  if (!blandKey) {
+  const pipecatUrl = (
+    state.settings.pipecatServerUrl ||
+    process.env.PIPECAT_SERVER_URL ||
+    ""
+  )
+    .trim()
+    .replace(/\/$/, "");
+  const dailyKey = getRuntimeEnv("DAILY_API_KEY");
+  const sttKey = getRuntimeEnv("STT_API_KEY");
+  const ttsKey = getRuntimeEnv("TTS_API_KEY");
+
+  if (!pipecatUrl) {
     return {
       called: false,
-      skippedReason: "missing_bland_key",
-      message: "BLAND_API_KEY is not configured in Settings.",
+      skippedReason: "missing_pipecat_url",
+      message: "Pipecat Server URL is not configured in Settings.",
     };
   }
-  if (!phone) {
+  if (!dailyKey || !sttKey || !ttsKey) {
     return {
       called: false,
-      skippedReason: "missing_phone",
-      message: "Founder phone number is not set in Settings.",
+      skippedReason: "missing_voice_keys",
+      message: "DAILY_API_KEY, STT_API_KEY, and TTS_API_KEY are required in Settings.",
     };
   }
 
@@ -75,9 +91,9 @@ export async function triggerBlandBriefingCall(params: {
       await appendAuditLog({
         id: `audit_${Date.now()}`,
         timestamp: new Date().toISOString(),
-        actor: "Bland AI Caller",
+        actor: "Pipecat Caller",
         action: "CALL_DEFERRED_BUSY",
-        target: phone,
+        target: "Google Calendar",
         status: "info",
         details: cal.reason,
       });
@@ -101,70 +117,84 @@ export async function triggerBlandBriefingCall(params: {
     .slice(0, 2)
     .map((i) => `${i.refinedTitle} (${i.verdict}, ${i.feasibilityScore}/100)`)
     .join("; ");
-  const vendorCount = (state.vendors ?? []).length;
 
-  const taskPrompt = [
-    `You are ${exec.name}, ${exec.title} at ${state.settings.companyName}, calling the founder ${state.settings.founderName} with a concise live executive briefing.`,
-    state.settings.businessContext?.trim()
-      ? `Business Context: ${state.settings.businessContext.trim()}`
-      : "",
-    customBriefing ? `Latest Update: ${customBriefing}` : "",
-    `Pending Approvals (${pendingCount}): ${pendingTitles || "None right now."}`,
-    `Tracked Suppliers/Vendors: ${vendorCount}.`,
-    recentIdeas ? `Verified New Ideas from Idea Lab: ${recentIdeas}.` : "",
-    "Keep the call natural, crisp, and under 2 minutes unless the founder asks follow-up questions. Ask if they want you to queue any new actions or explore any of the verified ideas.",
+  const briefingText = [
+    customBriefing || "",
+    `You have ${pendingCount} pending approval(s)${pendingTitles ? `: ${pendingTitles}` : "."}`,
+    recentIdeas ? `Latest verified ideas: ${recentIdeas}.` : "",
+    "How would you like to proceed?",
   ]
     .filter(Boolean)
-    .join("\n");
+    .join(" ");
 
-  const res = await fetch("https://api.bland.ai/v1/calls", {
+  const res = await fetch(`${pipecatUrl}/start-call`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: blandKey,
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      phone_number: phone,
-      task: taskPrompt,
-      first_sentence: `Hi ${state.settings.founderName}, this is ${exec.name}, your ${exec.role} at ${state.settings.companyName}. You have a free window on your calendar—here's your quick business briefing.`,
-      wait_for_greeting: true,
-      record: true,
+      boardroom_url: boardroomUrl || process.env.PUBLIC_APP_URL || "",
+      executive_id: exec.id,
+      executive_name: exec.name,
+      executive_role: exec.role,
+      company_name: state.settings.companyName,
+      founder_name: state.settings.founderName,
+      briefing_text: briefingText,
+      daily_api_key: dailyKey,
+      stt_api_key: sttKey,
+      tts_api_key: ttsKey,
     }),
   });
 
   const data = (await res.json()) as {
-    status?: string;
-    call_id?: string;
-    message?: string;
+    ok?: boolean;
+    roomUrl?: string;
+    detail?: string;
   };
 
-  if (!res.ok) {
-    const errMsg = data.message || `Bland AI error (${res.status})`;
+  if (!res.ok || !data.roomUrl) {
+    const errMsg = data.detail || `Pipecat server error (${res.status})`;
     await appendAuditLog({
       id: `audit_${Date.now()}`,
       timestamp: new Date().toISOString(),
       actor: exec.role,
-      action: "BLAND_CALL_FAILED",
-      target: phone,
+      action: "PIPECAT_CALL_FAILED",
+      target: pipecatUrl,
       status: "error",
       details: errMsg,
     });
     return { called: false, message: errMsg };
   }
 
+  // Send 1-tap Join Call button to Telegram if configured
+  const notifyExec =
+    (exec.telegramBotToken && exec.telegramChatId ? exec : undefined) ??
+    state.executives.find((e) => e.telegramBotToken && e.telegramChatId);
+  if (notifyExec?.telegramBotToken && notifyExec?.telegramChatId) {
+    await sendTelegramMessage(
+      notifyExec.telegramBotToken,
+      notifyExec.telegramChatId,
+      `📞 ${exec.role} (${exec.name}) is ready for your live Pipecat voice briefing.`,
+      undefined,
+      {
+        inline_keyboard: [
+          [{ text: "📞 Join Live Executive Call", url: data.roomUrl }],
+        ],
+      }
+    );
+  }
+
   await appendAuditLog({
     id: `audit_${Date.now()}`,
     timestamp: new Date().toISOString(),
     actor: exec.role,
-    action: "BLAND_CALL_INITIATED",
-    target: phone,
+    action: "PIPECAT_CALL_STARTED",
+    target: data.roomUrl,
     status: "success",
-    details: `Call ID: ${data.call_id ?? "started"}`,
+    details: "Free WebRTC call room created via Pipecat + Daily.",
   });
 
   return {
     called: true,
-    callId: data.call_id,
-    message: `Outbound briefing call initiated to ${phone} via Bland AI.`,
+    roomUrl: data.roomUrl,
+    message: "Live Pipecat WebRTC call room is ready!",
   };
 }
