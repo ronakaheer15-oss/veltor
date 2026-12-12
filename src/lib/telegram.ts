@@ -131,6 +131,8 @@ export function formatProposalTelegramText(proposal: ApprovalProposal): string {
     `Reason: ${proposal.reasoning}`,
     "",
     `Payload:\n${payloadPreview}`,
+    "",
+    `ID: ${proposal.id} (Reply to this message to edit)`,
   ].join("\n");
 }
 

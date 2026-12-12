@@ -36,9 +36,11 @@ function getPollerMap(): Map<string, PollerEntry> {
   return globalForTelegram.__telegramPollers;
 }
 
-async function downloadTelegramPhoto(
+async function downloadTelegramFile(
   botToken: string,
-  fileId: string
+  fileId: string,
+  fallbackMime: string,
+  fileNamePrefix: string
 ): Promise<BoardAttachment | null> {
   try {
     const fileRes = await fetch(
@@ -58,15 +60,107 @@ async function downloadTelegramPhoto(
     );
     if (!dlRes.ok) return null;
     const buf = Buffer.from(await dlRes.arrayBuffer());
-    const ext = filePath.split(".").pop()?.toLowerCase() ?? "jpg";
-    const mimeType = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+    const ext = filePath.split(".").pop()?.toLowerCase() ?? "bin";
+    const mimeType =
+      ext === "png"
+        ? "image/png"
+        : ext === "webp"
+          ? "image/webp"
+          : ext === "jpg" || ext === "jpeg"
+            ? "image/jpeg"
+            : ext === "oga" || ext === "ogg"
+              ? "audio/ogg"
+              : ext === "mp3"
+                ? "audio/mpeg"
+                : fallbackMime;
     return {
-      name: `telegram-sample.${ext}`,
+      name: `${fileNamePrefix}.${ext}`,
       mimeType,
       dataUrl: `data:${mimeType};base64,${buf.toString("base64")}`,
     };
   } catch {
     return null;
+  }
+}
+
+async function handleProposalReplyEdit(opts: {
+  botToken: string;
+  chatId: string;
+  messageId: number;
+  proposalId: string;
+  editInstruction: string;
+}): Promise<boolean> {
+  const { botToken, chatId, messageId, proposalId, editInstruction } = opts;
+  const state = await readBoardState();
+  const proposal = state.proposals.find((p) => p.id === proposalId);
+  if (!proposal || proposal.status !== "pending") return false;
+
+  const { getRuntimeEnv } = await import("./store");
+  const apiKey = getRuntimeEnv("GEMINI_API_KEY");
+  if (!apiKey) return false;
+
+  try {
+    const { GoogleGenAI } = await import("@google/genai");
+    const ai = new GoogleGenAI({ apiKey });
+    const res = await ai.models.generateContent({
+      model: state.settings.llmModel || "gemini-2.5-flash",
+      contents: `Original Proposal:\nTitle: ${proposal.title}\nSummary: ${proposal.summary}\nAction: ${proposal.actionName}\nPayload: ${JSON.stringify(proposal.payload)}\n\nFounder Edit Instruction: "${editInstruction}"\n\nReturn strictly JSON: { "title": "...", "summary": "...", "payload": { ... }, "executeNow": boolean }`,
+      config: { responseMimeType: "application/json", temperature: 0.2 },
+    });
+    const parsed = JSON.parse(res.text?.trim() || "{}") as {
+      title?: string;
+      summary?: string;
+      payload?: Record<string, unknown>;
+      executeNow?: boolean;
+    };
+
+    const nextTitle = parsed.title?.trim() || proposal.title;
+    const nextSummary = parsed.summary?.trim() || proposal.summary;
+    const nextPayload =
+      parsed.payload && typeof parsed.payload === "object"
+        ? parsed.payload
+        : proposal.payload;
+
+    const { proposal: updated } = await updateProposal(proposal.id, {
+      title: nextTitle,
+      summary: nextSummary,
+      payload: nextPayload,
+    });
+    const targetProposal = updated ?? {
+      ...proposal,
+      title: nextTitle,
+      summary: nextSummary,
+      payload: nextPayload,
+    };
+
+    if (parsed.executeNow) {
+      const execResult = await executeProposalAction(targetProposal, state.connections);
+      await updateProposal(proposal.id, {
+        status: execResult.success ? "executed" : "failed",
+        decidedAt: new Date().toISOString(),
+        executionResult: execResult.output,
+      });
+      await sendTelegramMessage(
+        botToken,
+        chatId,
+        `${formatProposalTelegramText(targetProposal)}\n\n${
+          execResult.success ? "✅ UPDATED & EXECUTED" : "⚠️ EXECUTION FAILED"
+        }: ${execResult.output}`,
+        messageId
+      );
+      return true;
+    }
+
+    await sendTelegramMessage(
+      botToken,
+      chatId,
+      `✏️ Updated Proposal:\n\n${formatProposalTelegramText(targetProposal)}`,
+      messageId,
+      buildProposalInlineKeyboard(targetProposal.id)
+    );
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -358,7 +452,10 @@ async function pollLoop(executiveId: string, entry: PollerEntry): Promise<void> 
             text?: string;
             caption?: string;
             photo?: Array<{ file_id: string }>;
+            voice?: { file_id: string; mime_type?: string };
+            audio?: { file_id: string; mime_type?: string };
             reply_to_message?: {
+              text?: string;
               from?: { username?: string };
             };
           };
@@ -381,18 +478,53 @@ async function pollLoop(executiveId: string, entry: PollerEntry): Promise<void> 
           }
 
           const msg = upd.message;
+          const chatId = msg?.chat?.id ? String(msg.chat.id) : "";
+          const chatType = msg?.chat?.type ?? "private";
+
+          // Check if replying to an existing proposal card to edit it
+          const replyText = msg?.reply_to_message?.text ?? "";
+          const propMatch = replyText.match(/ID:\s*(prop_[A-Za-z0-9_]+)/);
+          if (propMatch && msg?.text?.trim() && chatId) {
+            const handled = await handleProposalReplyEdit({
+              botToken: entry.token,
+              chatId,
+              messageId: msg.message_id,
+              proposalId: propMatch[1],
+              editInstruction: msg.text.trim(),
+            });
+            if (handled) continue;
+          }
+
           const photoList = msg?.photo;
           const largestPhoto = photoList && photoList.length > 0 ? photoList[photoList.length - 1] : undefined;
+          const voiceFile = msg?.voice ?? msg?.audio;
           const text =
             msg?.text?.trim() ||
             msg?.caption?.trim() ||
-            (largestPhoto ? "Analyze this sample image, find suppliers, and estimate pricing." : "");
-          const chatId = msg?.chat?.id ? String(msg.chat.id) : "";
-          const chatType = msg?.chat?.type ?? "private";
+            (largestPhoto
+              ? "Analyze this sample image, find suppliers, and estimate pricing."
+              : voiceFile
+                ? "Process this voice command and route to the appropriate executive."
+                : "");
+
           if (text && chatId && msg) {
             const attachments: BoardAttachment[] = [];
             if (largestPhoto?.file_id) {
-              const att = await downloadTelegramPhoto(entry.token, largestPhoto.file_id);
+              const att = await downloadTelegramFile(
+                entry.token,
+                largestPhoto.file_id,
+                "image/jpeg",
+                "telegram-sample"
+              );
+              if (att) attachments.push(att);
+            }
+            if (voiceFile?.file_id) {
+              const att = await downloadTelegramFile(
+                entry.token,
+                voiceFile.file_id,
+                voiceFile.mime_type || "audio/ogg",
+                "telegram-voice"
+              );
               if (att) attachments.push(att);
             }
             await processTelegramText({

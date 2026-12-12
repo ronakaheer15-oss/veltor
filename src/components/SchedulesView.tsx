@@ -20,9 +20,9 @@ interface SchedulesViewProps {
 
 const PRESETS = [
   {
-    title: "Daily Morning Executive Briefing",
+    title: "Smart Inbox Triage & Daily Focus Digest",
     prompt:
-      "Check Gmail inbox, Slack channels, and Calendar events. Summarize top priorities and queue any urgent replies for my approval.",
+      "Scan my live Gmail inbox and Google Calendar for today. Filter out noise, highlight only urgent emails (supplier replies, VIPs, bills) and today's meetings, and queue 1-tap draft replies in Gmail for my approval.",
     intervalMinutes: 1440,
   },
   {

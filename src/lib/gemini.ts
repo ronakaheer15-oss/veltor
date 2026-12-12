@@ -417,14 +417,44 @@ export async function orchestrateBoardCommand(params: {
     })
     .filter((p): p is { inlineData: { mimeType: string; data: string } } => p !== null);
 
+  let effectiveMessage = message;
+  const hasAudio = imageParts.some((p) => p.inlineData.mimeType.startsWith("audio/"));
+  if (hasAudio && apiKey) {
+    try {
+      const transcribeRes = await ai.models.generateContent({
+        model,
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: "Transcribe this voice command accurately in plain text. Return only the transcription.",
+              },
+              ...imageParts.filter((p) => p.inlineData.mimeType.startsWith("audio/")),
+            ],
+          },
+        ],
+      });
+      const transcript = transcribeRes.text?.trim();
+      if (transcript) {
+        effectiveMessage =
+          message && !message.startsWith("Process this voice")
+            ? `${message}\n\nVoice Transcript: ${transcript}`
+            : transcript;
+      }
+    } catch {
+      // Fall back to passing audio inline directly to the main model call
+    }
+  }
+
   let webResearchBlock = "";
-  if (shouldRunWebResearch(message, imageParts.length > 0)) {
+  if (shouldRunWebResearch(effectiveMessage, imageParts.length > 0)) {
     try {
       const researchPrompt = [
         state.settings.businessContext?.trim()
           ? `Business Context: ${state.settings.businessContext.trim()}`
           : "",
-        `Founder Request: ${message}`,
+        `Founder Request: ${effectiveMessage}`,
         "Search the live web for real, reliable suppliers, manufacturers, official websites, pricing/MOQ ranges, and real verified contact email addresses (never invent example.com). Include exact URLs and verified email addresses you find.",
       ]
         .filter(Boolean)
@@ -452,8 +482,8 @@ export async function orchestrateBoardCommand(params: {
     }
   }
 
-  const fullPrompt = `${userPrompt}${webResearchBlock}`;
-  const liveReadBlock = await readComposioLiveContext(state.connections, message);
+  const fullPrompt = `${recentHistory ? `Recent conversation in #${channel}:\n${recentHistory}\n\n` : ""}New Founder Directive:\n${effectiveMessage}${webResearchBlock}`;
+  const liveReadBlock = await readComposioLiveContext(state.connections, effectiveMessage);
   const enrichedPrompt = liveReadBlock
     ? `${fullPrompt}\n\nLive Connected Workspace Data (from Composio):\n${liveReadBlock}`
     : fullPrompt;
