@@ -1,5 +1,6 @@
+import { readComposioLiveContext } from "./composio";
 import { getRuntimeEnv } from "./store";
-import type { BoardAttachment, BoardState, Executive, PlatformId } from "./types";
+import type { BoardAttachment, BoardState, Executive, KpiMetric, PlatformId, VendorRecord } from "./types";
 
 export interface OrchestratedResponseItem {
   executiveId: string;
@@ -20,6 +21,10 @@ export interface OrchestrationResult {
   mode: "live" | "demo";
   responses: OrchestratedResponseItem[];
   proposals: OrchestratedProposalItem[];
+  memoryUpdates?: {
+    vendors?: Array<Omit<VendorRecord, "id" | "updatedAt">>;
+    kpis?: Array<Omit<KpiMetric, "id" | "updatedAt">>;
+  };
 }
 
 const VALID_PLATFORMS: PlatformId[] = [
@@ -62,8 +67,15 @@ function buildSystemInstruction(
     ? `\nPersistent Company Context & Current Focus (provided by Founder):\n${state.settings.businessContext.trim()}\n`
     : "";
 
+  const vendorMemory = (state.vendors ?? []).slice(0, 15);
+  const kpiMemory = (state.kpis ?? []).slice(0, 10);
+  const memoryBlock =
+    vendorMemory.length > 0 || kpiMemory.length > 0
+      ? `\nExecutive Memory:\n- Vendors/Suppliers: ${JSON.stringify(vendorMemory)}\n- Company KPIs: ${JSON.stringify(kpiMemory)}\n`
+      : "";
+
   return `You are the AI Executive Boardroom orchestrator for "${state.settings.companyName}" (Founder: ${state.settings.founderName}).
-${contextBlock}
+${contextBlock}${memoryBlock}
 Available Executives:
 ${execList}
 
@@ -441,10 +453,15 @@ export async function orchestrateBoardCommand(params: {
   }
 
   const fullPrompt = `${userPrompt}${webResearchBlock}`;
+  const liveReadBlock = await readComposioLiveContext(state.connections, message);
+  const enrichedPrompt = liveReadBlock
+    ? `${fullPrompt}\n\nLive Connected Workspace Data (from Composio):\n${liveReadBlock}`
+    : fullPrompt;
+
   const contents =
     imageParts.length > 0
-      ? [{ role: "user", parts: [{ text: fullPrompt }, ...imageParts] }]
-      : fullPrompt;
+      ? [{ role: "user", parts: [{ text: enrichedPrompt }, ...imageParts] }]
+      : enrichedPrompt;
 
   const response = await ai.models.generateContent({
     model,
@@ -472,6 +489,10 @@ export async function orchestrateBoardCommand(params: {
       payload?: Record<string, unknown>;
       reasoning?: string;
     }>;
+    memoryUpdates?: {
+      vendors?: Array<Omit<VendorRecord, "id" | "updatedAt">>;
+      kpis?: Array<Omit<KpiMetric, "id" | "updatedAt">>;
+    };
   };
 
   try {
@@ -534,5 +555,6 @@ export async function orchestrateBoardCommand(params: {
     mode: "live",
     responses,
     proposals,
+    memoryUpdates: parsed.memoryUpdates,
   };
 }

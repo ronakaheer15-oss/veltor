@@ -497,6 +497,97 @@ async function resolveComposioToolAndPayload(
   return [{ toolSlug: proposal.actionName, args: payload }];
 }
 
+async function resolveLiveAccountId(
+  apiKey: string,
+  composioAppName: string,
+  fallbackId?: string
+): Promise<string | undefined> {
+  if (!isConsumerKey(apiKey)) return fallbackId;
+  try {
+    const connRes = await callComposioMcpTool<{
+      data?: {
+        results?: Record<
+          string,
+          {
+            accounts?: Array<{
+              id?: string;
+              alias?: string;
+              status?: string;
+              is_default?: boolean;
+            }>;
+          }
+        >;
+      };
+    }>(apiKey, "COMPOSIO_MANAGE_CONNECTIONS", {
+      toolkits: [{ name: composioAppName, action: "list" }],
+    });
+    const activeAccts = (connRes.data?.results?.[composioAppName]?.accounts ?? []).filter(
+      (a) => String(a.status ?? "").toUpperCase() === "ACTIVE"
+    );
+    const preferred =
+      activeAccts.find((a) => a.alias?.toLowerCase() === "veltor") ??
+      activeAccts.find((a) => a.is_default) ??
+      activeAccts[0];
+    return preferred?.id ?? fallbackId;
+  } catch {
+    return fallbackId;
+  }
+}
+
+export async function readComposioLiveContext(
+  connections: PlatformConnection[],
+  message: string
+): Promise<string> {
+  const apiKey = getRuntimeEnv("COMPOSIO_API_KEY");
+  if (!apiKey || !isConsumerKey(apiKey)) return "";
+
+  const lower = message.toLowerCase();
+  const isBriefing = /\b(brief|briefing|summary|status|inbox|check|update|sync|audit|today|recent|follow|reply|replies)\b/i.test(
+    lower
+  );
+
+  const connectedSet = new Set(
+    connections.filter((c) => c.connected).map((c) => c.id)
+  );
+  const toolsToRun: Array<{ tool_slug: string; arguments: Record<string, unknown> }> = [];
+
+  if (connectedSet.has("gmail") && (isBriefing || /\b(gmail|email|mail|supplier|reply|inbox)\b/i.test(lower))) {
+    toolsToRun.push({ tool_slug: "GMAIL_FETCH_EMAILS", arguments: { max_results: 5 } });
+  }
+  if (connectedSet.has("slack") && (isBriefing || /\b(slack|channel|team|message)\b/i.test(lower))) {
+    toolsToRun.push({ tool_slug: "SLACK_LIST_ALL_CHANNELS", arguments: { limit: 10 } });
+  }
+  if (connectedSet.has("notion") && (isBriefing || /\b(notion|doc|page|checklist|sop)\b/i.test(lower))) {
+    toolsToRun.push({ tool_slug: "NOTION_SEARCH_NOTION_PAGE", arguments: { query: "", page_size: 5 } });
+  }
+  if (connectedSet.has("calendar") && (isBriefing || /\b(calendar|meeting|schedule|call|event)\b/i.test(lower))) {
+    toolsToRun.push({ tool_slug: "GOOGLECALENDAR_FIND_EVENT", arguments: { max_results: 5 } });
+  }
+
+  if (toolsToRun.length === 0) return "";
+
+  try {
+    const res = await callComposioMcpTool<{
+      successful?: boolean;
+      data?: { results?: Array<{ tool_slug?: string; error?: string | null; response?: unknown }> };
+    }>(apiKey, "COMPOSIO_MULTI_EXECUTE_TOOL", {
+      tools: toolsToRun,
+      sync_response_to_workbench: false,
+      thought: "Reading live workspace context from connected Composio apps.",
+    });
+
+    const parts: string[] = [];
+    for (const item of res.data?.results ?? []) {
+      if (item.error) continue;
+      const snippet = JSON.stringify(item.response ?? {}).slice(0, 1200);
+      parts.push(`[${item.tool_slug ?? "COMPOSIO_READ"}]: ${snippet}`);
+    }
+    return parts.join("\n");
+  } catch {
+    return "";
+  }
+}
+
 export async function executeProposalAction(
   proposal: ApprovalProposal,
   connectionOrList?: PlatformConnection | PlatformConnection[]
@@ -523,7 +614,16 @@ export async function executeProposalAction(
   }
 
   try {
-    const steps = await resolveComposioToolAndPayload(apiKey, proposal, connection);
+    const liveAccountId = await resolveLiveAccountId(
+      apiKey,
+      connection.composioAppName,
+      connection.connectedAccountId
+    );
+    const effectiveConnection = {
+      ...connection,
+      connectedAccountId: liveAccountId,
+    };
+    const steps = await resolveComposioToolAndPayload(apiKey, proposal, effectiveConnection);
 
     if (isConsumerKey(apiKey)) {
       const mcpRes = await callComposioMcpTool<{
@@ -534,9 +634,7 @@ export async function executeProposalAction(
         tools: steps.map((s) => ({
           tool_slug: s.toolSlug,
           arguments: s.args,
-          ...(connection.connectedAccountId
-            ? { account: connection.connectedAccountId }
-            : {}),
+          ...(liveAccountId ? { account: liveAccountId } : {}),
         })),
         sync_response_to_workbench: false,
         thought: `Executing founder-approved ${steps[0]?.toolSlug ?? proposal.actionName} for ${proposal.executiveRole}.`,

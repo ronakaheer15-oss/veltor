@@ -83,10 +83,58 @@ export interface AppSettings {
   hasComposioKey: boolean;
 }
 
+export interface ScheduleItem {
+  id: string;
+  title: string;
+  prompt: string;
+  executiveId?: string;
+  intervalMinutes: number;
+  enabled: boolean;
+  lastRunAt?: string;
+  nextRunAt?: string;
+  createdAt: string;
+}
+
+export interface VendorRecord {
+  id: string;
+  name: string;
+  category: string;
+  website?: string;
+  email?: string;
+  priceRange?: string;
+  moq?: string;
+  status: "researching" | "contacted" | "quoted" | "approved" | "archived";
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface KpiMetric {
+  id: string;
+  label: string;
+  value: string;
+  target?: string;
+  trend?: "up" | "down" | "flat";
+  updatedAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  target: string;
+  status: "info" | "success" | "error";
+  details?: string;
+}
+
 export interface BoardState {
   settings: AppSettings;
   executives: Executive[];
   proposals: ApprovalProposal[];
   messages: BoardMessage[];
   connections: PlatformConnection[];
+  schedules?: ScheduleItem[];
+  vendors?: VendorRecord[];
+  kpis?: KpiMetric[];
+  auditLogs?: AuditLogEntry[];
 }

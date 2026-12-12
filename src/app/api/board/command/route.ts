@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { orchestrateBoardCommand } from "@/lib/gemini";
-import { addMessages, addProposals, readBoardState } from "@/lib/store";
+import { persistOrchestrationMemory } from "@/lib/scheduler";
+import { addMessages, addProposals, appendAuditLog, readBoardState } from "@/lib/store";
 import { notifyProposalOnTelegram } from "@/lib/telegram";
 import type { ApprovalProposal, BoardAttachment, BoardMessage } from "@/lib/types";
 
@@ -94,7 +95,17 @@ export async function POST(req: NextRequest) {
         }
       }
     }
-    const finalState = await addMessages(createdMessages);
+    await addMessages(createdMessages);
+    await persistOrchestrationMemory(orchestration.memoryUpdates);
+    const finalState = await appendAuditLog({
+      id: `audit_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actor: initialState.settings.founderName,
+      action: "BOARD_COMMAND",
+      target: body.targetExecutiveId ? body.targetExecutiveId.toUpperCase() : "Auto-Route",
+      status: "info",
+      details: `${createdMessages.length} response(s), ${createdProposals.length} proposal(s) queued.`,
+    });
 
     return NextResponse.json({
       mode: orchestration.mode,

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { executeProposalAction } from "@/lib/composio";
-import { addMessage, readBoardState, updateProposal } from "@/lib/store";
+import { addMessage, appendAuditLog, readBoardState, updateProposal } from "@/lib/store";
 
 export async function POST(
   req: NextRequest,
@@ -73,10 +73,20 @@ export async function POST(
       timestamp: new Date().toISOString(),
     });
 
+    const auditedState = await appendAuditLog({
+      id: `audit_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actor: currentState.settings.founderName,
+      action: execResult.success ? "APPROVE_EXECUTE" : "APPROVE_FAILED",
+      target: `${existing.platform.toUpperCase()} · ${existing.title}`,
+      status: execResult.success ? "success" : "error",
+      details: execResult.output,
+    });
+
     return NextResponse.json({
       proposal,
       execution: execResult,
-      state: finalState ?? afterProposalState,
+      state: auditedState ?? finalState ?? afterProposalState,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to decide proposal";

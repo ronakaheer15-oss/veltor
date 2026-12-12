@@ -13,15 +13,25 @@ import {
   Loader2,
   AlertCircle,
   CheckCircle2,
+  Clock,
+  Database,
 } from "lucide-react";
 import type { BoardAttachment, BoardState, PlatformId } from "@/lib/types";
 import { BoardroomView } from "./BoardroomView";
 import { DecisionQueueView } from "./DecisionQueueView";
 import { ConnectionsView } from "./ConnectionsView";
 import { SettingsView } from "./SettingsView";
+import { SchedulesView } from "./SchedulesView";
+import { MemoryAuditView } from "./MemoryAuditView";
 import { AddExecutiveModal } from "./AddExecutiveModal";
 
-type ActiveTab = "boardroom" | "queue" | "connections" | "settings";
+type ActiveTab =
+  | "boardroom"
+  | "queue"
+  | "schedules"
+  | "memory"
+  | "connections"
+  | "settings";
 
 interface Toast {
   id: string;
@@ -374,6 +384,8 @@ export default function BoardroomApp() {
       Icon: ShieldCheck,
       badge: pendingCount,
     },
+    { id: "schedules", label: "Schedules", Icon: Clock },
+    { id: "memory", label: "Memory & Audit", Icon: Database },
     { id: "connections", label: "Connections", Icon: PlugZap },
     { id: "settings", label: "Settings", Icon: Settings },
   ];
@@ -584,6 +596,22 @@ export default function BoardroomApp() {
             <DecisionQueueView
               state={state}
               onDecideProposal={handleDecideProposal}
+            />
+          )}
+
+          {activeTab === "schedules" && (
+            <SchedulesView
+              state={state}
+              onRefreshState={(next) => setState(next)}
+              onToast={pushToast}
+            />
+          )}
+
+          {activeTab === "memory" && (
+            <MemoryAuditView
+              state={state}
+              onRefreshState={(next) => setState(next)}
+              onToast={pushToast}
             />
           )}
 

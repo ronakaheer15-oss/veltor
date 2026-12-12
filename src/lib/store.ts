@@ -3,11 +3,15 @@ import path from "node:path";
 import type {
   AppSettings,
   ApprovalProposal,
+  AuditLogEntry,
   BoardMessage,
   BoardState,
   Executive,
+  KpiMetric,
   PlatformConnection,
   PlatformId,
+  ScheduleItem,
+  VendorRecord,
 } from "./types";
 
 const DATA_FILE = path.join(process.cwd(), ".board-data.json");
@@ -164,6 +168,10 @@ function createDefaultState(): BoardState {
     proposals: [],
     messages: initialMessages,
     connections: DEFAULT_CONNECTIONS,
+    schedules: [],
+    vendors: [],
+    kpis: [],
+    auditLogs: [],
   };
 }
 
@@ -248,6 +256,10 @@ export async function persistRuntimeApiKeys(keys: {
 function withDynamicKeyFlags(state: BoardState): BoardState {
   return {
     ...state,
+    schedules: Array.isArray(state.schedules) ? state.schedules : [],
+    vendors: Array.isArray(state.vendors) ? state.vendors : [],
+    kpis: Array.isArray(state.kpis) ? state.kpis : [],
+    auditLogs: Array.isArray(state.auditLogs) ? state.auditLogs : [],
     settings: {
       ...state.settings,
       hasGeminiKey: Boolean(getRuntimeEnv("GEMINI_API_KEY")),
@@ -496,5 +508,88 @@ export async function updateSettings(
       ...curr.settings,
       ...patch,
     },
+  }));
+}
+
+export async function addSchedule(item: ScheduleItem): Promise<BoardState> {
+  return mutateBoardState((curr) => ({
+    ...curr,
+    schedules: [item, ...(curr.schedules ?? [])],
+  }));
+}
+
+export async function updateSchedule(
+  id: string,
+  patch: Partial<ScheduleItem>
+): Promise<BoardState> {
+  return mutateBoardState((curr) => ({
+    ...curr,
+    schedules: (curr.schedules ?? []).map((s) =>
+      s.id === id ? { ...s, ...patch } : s
+    ),
+  }));
+}
+
+export async function deleteSchedule(id: string): Promise<BoardState> {
+  return mutateBoardState((curr) => ({
+    ...curr,
+    schedules: (curr.schedules ?? []).filter((s) => s.id !== id),
+  }));
+}
+
+export async function upsertVendor(vendor: VendorRecord): Promise<BoardState> {
+  return mutateBoardState((curr) => {
+    const existing = curr.vendors ?? [];
+    const idx = existing.findIndex(
+      (v) =>
+        v.id === vendor.id ||
+        v.name.toLowerCase() === vendor.name.toLowerCase()
+    );
+    const next = [...existing];
+    if (idx >= 0) {
+      next[idx] = { ...next[idx], ...vendor, id: next[idx].id };
+    } else {
+      next.unshift(vendor);
+    }
+    return { ...curr, vendors: next };
+  });
+}
+
+export async function deleteVendor(id: string): Promise<BoardState> {
+  return mutateBoardState((curr) => ({
+    ...curr,
+    vendors: (curr.vendors ?? []).filter((v) => v.id !== id),
+  }));
+}
+
+export async function upsertKpi(kpi: KpiMetric): Promise<BoardState> {
+  return mutateBoardState((curr) => {
+    const existing = curr.kpis ?? [];
+    const idx = existing.findIndex(
+      (k) =>
+        k.id === kpi.id ||
+        k.label.toLowerCase() === kpi.label.toLowerCase()
+    );
+    const next = [...existing];
+    if (idx >= 0) {
+      next[idx] = { ...next[idx], ...kpi, id: next[idx].id };
+    } else {
+      next.unshift(kpi);
+    }
+    return { ...curr, kpis: next };
+  });
+}
+
+export async function deleteKpi(id: string): Promise<BoardState> {
+  return mutateBoardState((curr) => ({
+    ...curr,
+    kpis: (curr.kpis ?? []).filter((k) => k.id !== id),
+  }));
+}
+
+export async function appendAuditLog(entry: AuditLogEntry): Promise<BoardState> {
+  return mutateBoardState((curr) => ({
+    ...curr,
+    auditLogs: [entry, ...(curr.auditLogs ?? [])].slice(0, 200),
   }));
 }
