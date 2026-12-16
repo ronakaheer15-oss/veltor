@@ -58,7 +58,7 @@ export async function runIdeationAndSimulation(params: {
   const researchPrompt =
     mode === "validate"
       ? `${contextSummary}\n\nFounder's Raw Idea: "${seedIdea}"\n\nSearch the live internet to verify if this idea works in real life right now. Find real market demand signals, existing competitors, typical startup costs, margins, supplier/execution requirements, and key failure points. Cite real websites and data.`
-      : `${contextSummary}\n\nSearch the live internet for 3 creative, high-margin, real-world-verified business or growth ideas that fit this company right now. Verify each idea with real market trends, competitors, startup costs, and execution feasibility.`;
+      : `${contextSummary}\n\nSearch the live internet for 3 DIVERSE, creative, high-margin, real-world-verified business ideas${focusArea.trim() ? ` focused on "${focusArea.trim()}"` : " BEYOND just clothing or simple product bundling—include fresh high-growth categories (e.g. AI/automation services, B2B tools, digital products, subscription/community models, or high-margin consumer brands)"}. Verify each idea with real market trends, competitors, startup costs, and execution feasibility.`;
 
   let webResearchText = "";
   const groundedSources: Array<{ title: string; url: string }> = [];
@@ -118,7 +118,7 @@ ${contextSummary}
 Apply the installed Founder Skills Framework below to score and simulate every idea:
 ${founderSkillBlock ? `\n${founderSkillBlock}\n` : ""}
 
-Mode: ${mode === "validate" ? `Validate, refine, and simulate this founder idea: "${seedIdea}"` : "Generate and simulate 3 creative, real-world-verified, executable ideas"}
+Mode: ${mode === "validate" ? `Validate, refine, and simulate this founder idea: "${seedIdea}"` : `Generate and simulate 3 DIVERSE, creative, real-world-verified, executable ideas${focusArea.trim() ? ` in "${focusArea.trim()}"` : " (think BEYOND basic clothing bundling—propose 3 genuinely different business/revenue models across tech, B2B, D2C, or digital services that can actually execute and scale)"}`}
 
 Live Internet Verification Findings:
 ${webResearchText || "No additional search text returned."}

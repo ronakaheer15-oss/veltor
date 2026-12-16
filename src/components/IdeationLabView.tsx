@@ -161,7 +161,7 @@ export function IdeationLabView({
                 type="text"
                 value={focusArea}
                 onChange={(e) => setFocusArea(e.target.value)}
-                placeholder="Optional focus (e.g. high-margin winter drops, offline pop-ups, B2B bulk)..."
+                placeholder="Optional focus (e.g. AI SaaS, B2B service, D2C brand, or blank for diverse ideas)..."
                 className="w-full rounded-xl border border-white/10 bg-[#07090e] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-none"
               />
             </div>
