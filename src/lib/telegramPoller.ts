@@ -28,13 +28,46 @@ interface PollerEntry {
 
 const globalForTelegram = globalThis as unknown as {
   __telegramPollers?: Map<string, PollerEntry>;
+  __telegramWebhooks?: Map<string, string>;
 };
+
+export interface TelegramUpdatePayload {
+  update_id?: number;
+  callback_query?: {
+    id: string;
+    data?: string;
+    message?: {
+      message_id: number;
+      chat?: { id: number | string };
+    };
+  };
+  message?: {
+    message_id: number;
+    chat?: { id: number | string; type?: string };
+    text?: string;
+    caption?: string;
+    photo?: Array<{ file_id: string }>;
+    voice?: { file_id: string; mime_type?: string };
+    audio?: { file_id: string; mime_type?: string };
+    reply_to_message?: {
+      text?: string;
+      from?: { username?: string };
+    };
+  };
+}
 
 function getPollerMap(): Map<string, PollerEntry> {
   if (!globalForTelegram.__telegramPollers) {
     globalForTelegram.__telegramPollers = new Map<string, PollerEntry>();
   }
   return globalForTelegram.__telegramPollers;
+}
+
+function getWebhookMap(): Map<string, string> {
+  if (!globalForTelegram.__telegramWebhooks) {
+    globalForTelegram.__telegramWebhooks = new Map<string, string>();
+  }
+  return globalForTelegram.__telegramWebhooks;
 }
 
 async function downloadTelegramFile(
@@ -452,6 +485,88 @@ async function processTelegramCallback(opts: {
   );
 }
 
+export async function handleTelegramUpdate(
+  executiveId: string,
+  upd: TelegramUpdatePayload,
+  botToken: string,
+  botUsername?: string
+): Promise<void> {
+  if (upd.callback_query?.data && upd.callback_query.message?.chat?.id) {
+    await processTelegramCallback({
+      botToken,
+      callbackQueryId: upd.callback_query.id,
+      data: upd.callback_query.data,
+      chatId: String(upd.callback_query.message.chat.id),
+      messageId: upd.callback_query.message.message_id,
+    });
+    return;
+  }
+
+  const msg = upd.message;
+  const chatId = msg?.chat?.id ? String(msg.chat.id) : "";
+  const chatType = msg?.chat?.type ?? "private";
+
+  // Check if replying to an existing proposal card to edit it
+  const replyText = msg?.reply_to_message?.text ?? "";
+  const propMatch = replyText.match(/ID:\s*(prop_[A-Za-z0-9_]+)/);
+  if (propMatch && msg?.text?.trim() && chatId) {
+    const handled = await handleProposalReplyEdit({
+      botToken,
+      chatId,
+      messageId: msg.message_id,
+      proposalId: propMatch[1],
+      editInstruction: msg.text.trim(),
+    });
+    if (handled) return;
+  }
+
+  const photoList = msg?.photo;
+  const largestPhoto =
+    photoList && photoList.length > 0 ? photoList[photoList.length - 1] : undefined;
+  const voiceFile = msg?.voice ?? msg?.audio;
+  const text =
+    msg?.text?.trim() ||
+    msg?.caption?.trim() ||
+    (largestPhoto
+      ? "Analyze this sample image, find suppliers, and estimate pricing."
+      : voiceFile
+        ? "Process this voice command and route to the appropriate executive."
+        : "");
+
+  if (text && chatId && msg) {
+    const attachments: BoardAttachment[] = [];
+    if (largestPhoto?.file_id) {
+      const att = await downloadTelegramFile(
+        botToken,
+        largestPhoto.file_id,
+        "image/jpeg",
+        "telegram-sample"
+      );
+      if (att) attachments.push(att);
+    }
+    if (voiceFile?.file_id) {
+      const att = await downloadTelegramFile(
+        botToken,
+        voiceFile.file_id,
+        voiceFile.mime_type || "audio/ogg",
+        "telegram-voice"
+      );
+      if (att) attachments.push(att);
+    }
+    await processTelegramText({
+      executiveId,
+      chatId,
+      chatType,
+      messageId: msg.message_id,
+      incomingText: text,
+      botToken,
+      botUsername,
+      replyToUsername: msg.reply_to_message?.from?.username,
+      attachments,
+    });
+  }
+}
+
 async function pollLoop(executiveId: string, entry: PollerEntry): Promise<void> {
   if (!entry.initialized) {
     try {
@@ -489,109 +604,18 @@ async function pollLoop(executiveId: string, entry: PollerEntry): Promise<void> 
 
       const data = (await res.json()) as {
         ok?: boolean;
-        result?: Array<{
-          update_id: number;
-          callback_query?: {
-            id: string;
-            data?: string;
-            message?: {
-              message_id: number;
-              chat?: { id: number | string };
-            };
-          };
-          message?: {
-            message_id: number;
-            chat?: { id: number | string; type?: string };
-            text?: string;
-            caption?: string;
-            photo?: Array<{ file_id: string }>;
-            voice?: { file_id: string; mime_type?: string };
-            audio?: { file_id: string; mime_type?: string };
-            reply_to_message?: {
-              text?: string;
-              from?: { username?: string };
-            };
-          };
-        }>;
+        result?: Array<TelegramUpdatePayload & { update_id: number }>;
       };
 
       if (data.ok && Array.isArray(data.result)) {
         for (const upd of data.result) {
           entry.offset = Math.max(entry.offset, upd.update_id + 1);
-
-          if (upd.callback_query?.data && upd.callback_query.message?.chat?.id) {
-            await processTelegramCallback({
-              botToken: entry.token,
-              callbackQueryId: upd.callback_query.id,
-              data: upd.callback_query.data,
-              chatId: String(upd.callback_query.message.chat.id),
-              messageId: upd.callback_query.message.message_id,
-            });
-            continue;
-          }
-
-          const msg = upd.message;
-          const chatId = msg?.chat?.id ? String(msg.chat.id) : "";
-          const chatType = msg?.chat?.type ?? "private";
-
-          // Check if replying to an existing proposal card to edit it
-          const replyText = msg?.reply_to_message?.text ?? "";
-          const propMatch = replyText.match(/ID:\s*(prop_[A-Za-z0-9_]+)/);
-          if (propMatch && msg?.text?.trim() && chatId) {
-            const handled = await handleProposalReplyEdit({
-              botToken: entry.token,
-              chatId,
-              messageId: msg.message_id,
-              proposalId: propMatch[1],
-              editInstruction: msg.text.trim(),
-            });
-            if (handled) continue;
-          }
-
-          const photoList = msg?.photo;
-          const largestPhoto = photoList && photoList.length > 0 ? photoList[photoList.length - 1] : undefined;
-          const voiceFile = msg?.voice ?? msg?.audio;
-          const text =
-            msg?.text?.trim() ||
-            msg?.caption?.trim() ||
-            (largestPhoto
-              ? "Analyze this sample image, find suppliers, and estimate pricing."
-              : voiceFile
-                ? "Process this voice command and route to the appropriate executive."
-                : "");
-
-          if (text && chatId && msg) {
-            const attachments: BoardAttachment[] = [];
-            if (largestPhoto?.file_id) {
-              const att = await downloadTelegramFile(
-                entry.token,
-                largestPhoto.file_id,
-                "image/jpeg",
-                "telegram-sample"
-              );
-              if (att) attachments.push(att);
-            }
-            if (voiceFile?.file_id) {
-              const att = await downloadTelegramFile(
-                entry.token,
-                voiceFile.file_id,
-                voiceFile.mime_type || "audio/ogg",
-                "telegram-voice"
-              );
-              if (att) attachments.push(att);
-            }
-            await processTelegramText({
-              executiveId,
-              chatId,
-              chatType,
-              messageId: msg.message_id,
-              incomingText: text,
-              botToken: entry.token,
-              botUsername: entry.botUsername,
-              replyToUsername: msg.reply_to_message?.from?.username,
-              attachments,
-            });
-          }
+          await handleTelegramUpdate(
+            executiveId,
+            upd,
+            entry.token,
+            entry.botUsername
+          );
         }
       }
     } catch {
@@ -602,7 +626,45 @@ async function pollLoop(executiveId: string, entry: PollerEntry): Promise<void> 
 
 export async function syncTelegramPollers(): Promise<void> {
   const state = await readBoardState();
+  const publicUrl = (
+    process.env.PUBLIC_APP_URL ||
+    process.env.RENDER_EXTERNAL_URL ||
+    ""
+  )
+    .trim()
+    .replace(/\/$/, "");
+
   const pollers = getPollerMap();
+  const webhooks = getWebhookMap();
+
+  // In production on Render (public HTTPS URL available), register Telegram Webhooks
+  // so Telegram wakes the server immediately even if free-tier Render slept!
+  if (publicUrl.startsWith("https://")) {
+    for (const [, entry] of pollers.entries()) {
+      entry.running = false;
+    }
+    pollers.clear();
+
+    for (const exec of state.executives) {
+      const token = exec.telegramBotToken?.trim();
+      if (!token) continue;
+      const targetHook = `${publicUrl}/api/telegram/${exec.id}`;
+      if (webhooks.get(exec.id) === `${token}|${targetHook}`) {
+        continue;
+      }
+      try {
+        await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: targetHook }),
+        });
+        webhooks.set(exec.id, `${token}|${targetHook}`);
+      } catch {
+        // Retry on next sync
+      }
+    }
+    return;
+  }
 
   const activeExecIds = new Set<string>();
 
