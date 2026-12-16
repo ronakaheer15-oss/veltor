@@ -13,6 +13,8 @@ import {
   Terminal,
   ChevronDown,
   ChevronUp,
+  Sparkles,
+  Video,
 } from "lucide-react";
 import type { ApprovalProposal, Executive } from "@/lib/types";
 import { PlatformBadge } from "./ui/PlatformBadge";
@@ -43,6 +45,38 @@ export function ProposalCard({
     null
   );
   const [showPayload, setShowPayload] = useState(!compact);
+  const [generatingKind, setGeneratingKind] = useState<"image" | "reel" | null>(null);
+  const [generatedMedia, setGeneratedMedia] = useState<{
+    kind: "image" | "reel";
+    dataUrl?: string;
+    note: string;
+  } | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+
+  const handleGenerateMedia = async (kind: "image" | "reel") => {
+    const prompt = String(
+      proposal.payload?.media_prompt ??
+        proposal.payload?.caption ??
+        proposal.summary ??
+        proposal.title
+    );
+    setGeneratingKind(kind);
+    setMediaError(null);
+    try {
+      const res = await fetch("/api/media/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind, prompt }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Media generation failed");
+      setGeneratedMedia({ kind, dataUrl: data.dataUrl, note: data.note });
+    } catch (err) {
+      setMediaError(err instanceof Error ? err.message : "Media generation failed");
+    } finally {
+      setGeneratingKind(null);
+    }
+  };
 
   const isPending = proposal.status === "pending";
   const accentColor = executive?.avatarColor ?? "#6366f1";
@@ -186,6 +220,58 @@ export function ProposalCard({
             <p className="mt-0.5 text-xs text-zinc-300 leading-relaxed">
               {proposal.reasoning}
             </p>
+          </div>
+        )}
+
+        {(proposal.platform === "instagram" || proposal.platform === "youtube") && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={generatingKind !== null}
+                onClick={() => handleGenerateMedia("image")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-50"
+              >
+                {generatingKind === "image" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3 w-3" />
+                )}
+                Generate AI Image (Gemini)
+              </button>
+              <button
+                type="button"
+                disabled={generatingKind !== null}
+                onClick={() => handleGenerateMedia("reel")}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-pink-500/30 bg-pink-500/10 px-2.5 py-1 text-[11px] font-medium text-pink-300 hover:bg-pink-500/20 disabled:opacity-50"
+              >
+                {generatingKind === "reel" ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Video className="h-3 w-3" />
+                )}
+                Generate AI Reel 9:16 (Veo)
+              </button>
+            </div>
+            {mediaError && <p className="text-[11px] text-rose-400">{mediaError}</p>}
+            {generatedMedia?.dataUrl && (
+              <div className="rounded-xl border border-white/10 bg-[#07090e] p-2 space-y-1.5">
+                {generatedMedia.kind === "image" ? (
+                  <img
+                    src={generatedMedia.dataUrl}
+                    alt="Generated AI post"
+                    className="max-h-56 rounded-lg object-contain"
+                  />
+                ) : (
+                  <video
+                    src={generatedMedia.dataUrl}
+                    controls
+                    className="max-h-64 rounded-lg"
+                  />
+                )}
+                <div className="text-[10px] text-emerald-300">{generatedMedia.note}</div>
+              </div>
+            )}
           </div>
         )}
 

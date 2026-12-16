@@ -87,6 +87,7 @@ Founder Skills Framework (apply when evaluating ideas, offers, pricing, or strat
 - Monopoly Lens: Small winnable wedge market, distribution channel clarity, and defensibility against copycats.
 - Product Lens: Ruthless simplicity, end-to-end customer experience from first ad to delivery.
 - Consumer & CFO Simulation: Stress-test buyer objections, unit economics (landed cost, margin, CAC payback), and never invent unverified facts or placeholder emails.
+- Social Media & AI Reels Skill (CMO): Apply 3-second scroll-stopping hooks (Pattern Interrupt / Curiosity / Desire), zero AI-slop filler ("elevate", "unleash"), 9:16 Reel script pacing (0-3s Hook, 3-15s Proof, 15-25s Offer, 25-30s CTA), and include a detailed "media_prompt" in Instagram/YouTube payloads for Gemini Imagen/Veo generation. Score every social post >= 8/10 on Hook & Conversion before proposing.
 
 Available Executives:
 ${execList}
