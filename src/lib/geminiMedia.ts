@@ -43,24 +43,46 @@ export async function generateGeminiMedia(params: {
       // Fallback to Gemini native image generation model if Imagen 3 is unavailable on tier
     }
 
-    const fallback = await ai.models.generateContent({
-      model: "gemini-2.5-flash-image",
-      contents: params.prompt,
-      config: { responseModalities: ["IMAGE", "TEXT"] },
-    });
-    const parts = fallback.candidates?.[0]?.content?.parts ?? [];
-    for (const p of parts) {
-      if (p.inlineData?.data) {
-        const mime = p.inlineData.mimeType || "image/png";
+    try {
+      const fallback = await ai.models.generateContent({
+        model: "gemini-2.5-flash-image",
+        contents: params.prompt,
+        config: { responseModalities: ["IMAGE", "TEXT"] },
+      });
+      const parts = fallback.candidates?.[0]?.content?.parts ?? [];
+      for (const p of parts) {
+        if (p.inlineData?.data) {
+          const mime = p.inlineData.mimeType || "image/png";
+          return {
+            kind: "image",
+            mimeType: mime,
+            dataUrl: `data:${mime};base64,${p.inlineData.data}`,
+            note: "Generated with Gemini 2.5 Flash Image.",
+          };
+        }
+      }
+    } catch {
+      // Fall back to Pollinations AI if Gemini image tier hits 429 quota
+    }
+
+    const seed = Math.floor(Math.random() * 1_000_000);
+    const pollUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+      params.prompt
+    )}?width=1080&height=1080&nologo=true&seed=${seed}`;
+    const pollRes = await fetch(pollUrl);
+    if (pollRes.ok) {
+      const mime = pollRes.headers.get("content-type") || "image/jpeg";
+      const buf = Buffer.from(await pollRes.arrayBuffer());
+      if (buf.length > 0) {
         return {
           kind: "image",
           mimeType: mime,
-          dataUrl: `data:${mime};base64,${p.inlineData.data}`,
-          note: "Generated with Gemini 2.5 Flash Image.",
+          dataUrl: `data:${mime};base64,${buf.toString("base64")}`,
+          note: "Generated custom visual via AI image fallback (Gemini image quota limited).",
         };
       }
     }
-    throw new Error("Gemini image generation did not return image bytes.");
+    throw new Error("Image generation did not return image bytes.");
   }
 
   // AI Reel (9:16 vertical video via Gemini Veo)
