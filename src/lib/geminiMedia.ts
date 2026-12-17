@@ -1,5 +1,12 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 import { getRuntimeEnv } from "./store";
 import type { ApprovalProposal } from "./types";
+
+const execFileAsync = promisify(execFile);
 
 export interface GeneratedMediaResult {
   kind: "image" | "reel";
@@ -8,124 +15,235 @@ export interface GeneratedMediaResult {
   note: string;
 }
 
+async function generateFluxImageBytes(
+  prompt: string,
+  width: number,
+  height: number
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  try {
+    const seed = Math.floor(Math.random() * 1_000_000);
+    const initRes = await fetch(
+      "https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          data: [prompt, seed, true, width, height, 4],
+        }),
+      }
+    );
+    if (!initRes.ok) return null;
+
+    const initJson = (await initRes.json()) as { event_id?: string };
+    if (!initJson.event_id) return null;
+
+    const sseRes = await fetch(
+      `https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer/${initJson.event_id}`
+    );
+    if (!sseRes.ok) return null;
+
+    const sseText = await sseRes.text();
+    const dataLine = sseText
+      .split(/\r?\n/)
+      .find((line) => line.startsWith("data: "));
+    if (!dataLine) return null;
+
+    const parsed = JSON.parse(dataLine.slice(6)) as Array<{ url?: string }>;
+    const fileUrl = parsed?.[0]?.url;
+    if (!fileUrl) return null;
+
+    const imgRes = await fetch(fileUrl);
+    if (!imgRes.ok) return null;
+
+    const webpBuf = Buffer.from(await imgRes.arrayBuffer());
+    if (webpBuf.length === 0) return null;
+
+    // Convert WebP -> JPEG via ffmpeg so Instagram Graph API and Telegram accept it natively
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "veltor-img-"));
+    try {
+      const inPath = path.join(tmpDir, "in.webp");
+      const outPath = path.join(tmpDir, "out.jpg");
+      await fs.writeFile(inPath, webpBuf);
+      await execFileAsync("ffmpeg", ["-y", "-i", inPath, "-q:v", "2", outPath]);
+      const jpgBuf = await fs.readFile(outPath);
+      return { buffer: jpgBuf, mimeType: "image/jpeg" };
+    } catch {
+      return { buffer: webpBuf, mimeType: "image/webp" };
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  } catch {
+    return null;
+  }
+}
+
+async function generateHighQualityImage(
+  prompt: string,
+  width = 1024,
+  height = 1024
+): Promise<{ buffer: Buffer; mimeType: string; note: string }> {
+  const apiKey = getRuntimeEnv("GEMINI_API_KEY");
+  if (apiKey) {
+    const { GoogleGenAI } = await import("@google/genai");
+    const ai = new GoogleGenAI({ apiKey });
+
+    for (const model of ["gemini-3.1-flash-image-preview", "gemini-2.5-flash-image"]) {
+      try {
+        const res = await ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: { responseModalities: ["IMAGE", "TEXT"] },
+        });
+        const parts = res.candidates?.[0]?.content?.parts ?? [];
+        for (const p of parts) {
+          if (p.inlineData?.data) {
+            const mimeType = p.inlineData.mimeType || "image/png";
+            return {
+              buffer: Buffer.from(p.inlineData.data, "base64"),
+              mimeType,
+              note: `Generated with ${model}.`,
+            };
+          }
+        }
+      } catch {
+        // Try next model or FLUX.1-schnell
+      }
+    }
+  }
+
+  const enhancedPrompt = `${prompt}, editorial fashion campaign photography, ultra-sharp fabric texture, soft studio lighting, 85mm f/1.8 lens, high contrast, clean composition`;
+  const flux = await generateFluxImageBytes(enhancedPrompt, width, height);
+  if (flux) {
+    return {
+      buffer: flux.buffer,
+      mimeType: flux.mimeType,
+      note: "Generated with FLUX.1-schnell studio pipeline.",
+    };
+  }
+
+  throw new Error("All image generation backends are temporarily busy.");
+}
+
+async function buildReelFromFluxScenes(prompt: string): Promise<Buffer> {
+  const scenePrompts = [
+    `Opening hook shot, ${prompt}, dramatic close-up detail, editorial fashion film still, 9:16 vertical`,
+    `Full outfit editorial lookbook shot, ${prompt}, confident model pose in minimalist concrete studio, 9:16 vertical`,
+    `Luxury brand campaign hero shot, ${prompt}, clean minimalist backdrop with crisp lighting, 9:16 vertical`,
+  ];
+
+  const scenes = await Promise.all(
+    scenePrompts.map((p) => generateHighQualityImage(p, 576, 1024))
+  );
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "veltor-reel-"));
+  try {
+    const imgPaths: string[] = [];
+    for (let i = 0; i < scenes.length; i++) {
+      const ext = scenes[i].mimeType.includes("png") ? "png" : "jpg";
+      const filePath = path.join(tmpDir, `scene_${i}.${ext}`);
+      await fs.writeFile(filePath, scenes[i].buffer);
+      imgPaths.push(filePath);
+    }
+
+    const outMp4 = path.join(tmpDir, "reel.mp4");
+    // 3 scenes x 3.5s each with Ken Burns zoom + 0.5s crossfades -> ~9.5s 1080x1920 9:16 MP4
+    const filterComplex = [
+      "[0:v]scale=1280:2276:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0015,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=88:s=1080x1920:fps=25,setsar=1[v0]",
+      "[1:v]scale=1280:2276:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='if(lte(zoom,1.0),1.12,max(1.001,zoom-0.0014))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=88:s=1080x1920:fps=25,setsar=1[v1]",
+      "[2:v]scale=1280:2276:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0015,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=88:s=1080x1920:fps=25,setsar=1[v2]",
+      "[v0][v1]xfade=transition=fade:duration=0.5:offset=3.0[v01]",
+      "[v01][v2]xfade=transition=fade:duration=0.5:offset=6.0,format=yuv420p[vout]",
+    ].join(";");
+
+    await execFileAsync(
+      "ffmpeg",
+      [
+        "-y",
+        "-loop", "1", "-t", "3.5", "-i", imgPaths[0],
+        "-loop", "1", "-t", "3.5", "-i", imgPaths[1],
+        "-loop", "1", "-t", "3.5", "-i", imgPaths[2],
+        "-filter_complex", filterComplex,
+        "-map", "[vout]",
+        "-c:v", "libx264",
+        "-preset", "veryfast",
+        "-crf", "23",
+        "-movflags", "+faststart",
+        outMp4,
+      ],
+      { timeout: 60_000 }
+    );
+
+    return await fs.readFile(outMp4);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 export async function generateGeminiMedia(params: {
   kind: "image" | "reel";
   prompt: string;
 }): Promise<GeneratedMediaResult> {
-  const apiKey = getRuntimeEnv("GEMINI_API_KEY");
-  if (!apiKey) {
-    throw new Error("GEMINI_API_KEY is required in Settings.");
+  if (params.kind === "image") {
+    const img = await generateHighQualityImage(params.prompt, 1024, 1024);
+    return {
+      kind: "image",
+      mimeType: img.mimeType,
+      dataUrl: `data:${img.mimeType};base64,${img.buffer.toString("base64")}`,
+      note: img.note,
+    };
   }
 
-  const { GoogleGenAI } = await import("@google/genai");
-  const ai = new GoogleGenAI({ apiKey });
-
-  if (params.kind === "image") {
+  // AI Reel (9:16 vertical video): try Gemini Veo 2 first, then render a real 9:16 MP4 Reel via FLUX.1 + ffmpeg
+  const apiKey = getRuntimeEnv("GEMINI_API_KEY");
+  if (apiKey) {
     try {
-      const res = await ai.models.generateImages({
-        model: "imagen-3.0-generate-002",
+      const { GoogleGenAI } = await import("@google/genai");
+      const ai = new GoogleGenAI({ apiKey });
+
+      let operation = await ai.models.generateVideos({
+        model: "veo-2.0-generate-001",
         prompt: params.prompt,
         config: {
-          numberOfImages: 1,
-          aspectRatio: "1:1",
+          aspectRatio: "9:16",
+          numberOfVideos: 1,
         },
       });
-      const b64 = res.generatedImages?.[0]?.image?.imageBytes;
-      if (b64) {
-        return {
-          kind: "image",
-          mimeType: "image/png",
-          dataUrl: `data:image/png;base64,${b64}`,
-          note: "Generated with Gemini Imagen 3.",
-        };
-      }
-    } catch {
-      // Fallback to Gemini native image generation model if Imagen 3 is unavailable on tier
-    }
 
-    try {
-      const fallback = await ai.models.generateContent({
-        model: "gemini-2.5-flash-image",
-        contents: params.prompt,
-        config: { responseModalities: ["IMAGE", "TEXT"] },
-      });
-      const parts = fallback.candidates?.[0]?.content?.parts ?? [];
-      for (const p of parts) {
-        if (p.inlineData?.data) {
-          const mime = p.inlineData.mimeType || "image/png";
+      for (let i = 0; i < 12 && !operation.done; i++) {
+        await new Promise((r) => setTimeout(r, 5000));
+        operation = await ai.operations.getVideosOperation({ operation });
+      }
+
+      const videoUri = operation.response?.generatedVideos?.[0]?.video?.uri;
+      if (videoUri) {
+        const dlRes = await fetch(`${videoUri}&key=${encodeURIComponent(apiKey)}`);
+        if (dlRes.ok) {
+          const buf = Buffer.from(await dlRes.arrayBuffer());
           return {
-            kind: "image",
-            mimeType: mime,
-            dataUrl: `data:${mime};base64,${p.inlineData.data}`,
-            note: "Generated with Gemini 2.5 Flash Image.",
+            kind: "reel",
+            mimeType: "video/mp4",
+            dataUrl: `data:video/mp4;base64,${buf.toString("base64")}`,
+            note: "Generated 9:16 AI Reel with Gemini Veo 2.",
           };
         }
       }
     } catch {
-      // Fall back to Pollinations AI if Gemini image tier hits 429 quota
+      // Fall back to FLUX.1-schnell + ffmpeg multi-scene 9:16 MP4 Reel
     }
-
-    const seed = Math.floor(Math.random() * 1_000_000);
-    const pollUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-      params.prompt
-    )}?width=1080&height=1080&nologo=true&seed=${seed}`;
-    const pollRes = await fetch(pollUrl);
-    if (pollRes.ok) {
-      const mime = pollRes.headers.get("content-type") || "image/jpeg";
-      const buf = Buffer.from(await pollRes.arrayBuffer());
-      if (buf.length > 0) {
-        return {
-          kind: "image",
-          mimeType: mime,
-          dataUrl: `data:${mime};base64,${buf.toString("base64")}`,
-          note: "Generated custom visual via AI image fallback (Gemini image quota limited).",
-        };
-      }
-    }
-    throw new Error("Image generation did not return image bytes.");
   }
 
-  // AI Reel (9:16 vertical video via Gemini Veo)
-  let operation = await ai.models.generateVideos({
-    model: "veo-2.0-generate-001",
-    prompt: params.prompt,
-    config: {
-      aspectRatio: "9:16",
-      numberOfVideos: 1,
-    },
-  });
-
-  for (let i = 0; i < 12 && !operation.done; i++) {
-    await new Promise((r) => setTimeout(r, 5000));
-    operation = await ai.operations.getVideosOperation({ operation });
-  }
-
-  const videoUri = operation.response?.generatedVideos?.[0]?.video?.uri;
-  if (!videoUri) {
-    throw new Error(
-      "Veo video generation is still processing or unavailable on your current Gemini API tier."
-    );
-  }
-
-  const dlRes = await fetch(`${videoUri}&key=${encodeURIComponent(apiKey)}`);
-  if (!dlRes.ok) {
-    throw new Error(`Failed to download generated Reel (${dlRes.status}).`);
-  }
-  const buf = Buffer.from(await dlRes.arrayBuffer());
+  const mp4Buf = await buildReelFromFluxScenes(params.prompt);
   return {
     kind: "reel",
     mimeType: "video/mp4",
-    dataUrl: `data:video/mp4;base64,${buf.toString("base64")}`,
-    note: "Generated 9:16 AI Reel with Gemini Veo 2.",
+    dataUrl: `data:video/mp4;base64,${mp4Buf.toString("base64")}`,
+    note: "Generated 9:16 multi-scene AI Reel (FLUX.1-schnell + FFmpeg motion).",
   };
 }
 
 export async function autoGenerateMediaForProposals(
   proposals: ApprovalProposal[]
 ): Promise<ApprovalProposal[]> {
-  const apiKey = getRuntimeEnv("GEMINI_API_KEY");
-  if (!apiKey) return proposals;
-
   const updated: ApprovalProposal[] = [];
   for (const prop of proposals) {
     if (prop.platform !== "instagram" && prop.platform !== "youtube") {
@@ -187,12 +305,12 @@ export async function autoGenerateMediaForProposals(
               ...prop.payload,
               generated_media_kind: fallbackImg.kind,
               generated_media_url: fallbackImg.dataUrl,
-              generated_media_note: `${fallbackImg.note} (Veo video unavailable on current tier; generated visual frame)`,
+              generated_media_note: fallbackImg.note,
             },
           });
           continue;
         } catch {
-          // Keep proposal without generated media if quota/tier fails
+          // Ignore if fallback also fails
         }
       }
       updated.push(prop);
