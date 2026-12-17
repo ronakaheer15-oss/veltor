@@ -108,6 +108,7 @@ export async function listComposioConnectedAccounts(): Promise<ComposioV3Account
         { name: "slack", action: "list" },
         { name: "notion", action: "list" },
         { name: "googlecalendar", action: "list" },
+        { name: "googledrive", action: "list" },
       ],
     });
 
@@ -400,7 +401,98 @@ async function resolveComposioToolAndPayload(
     ];
   }
 
-  // Instagram: auto-resolve ig_user_id and run 2-step media container -> publish
+async function uploadProposalMediaToGoogleDrive(
+  apiKey: string,
+  proposal: ApprovalProposal
+): Promise<{ url: string; isVideo: boolean } | null> {
+  const rawUrl = proposal.payload?.generated_media_url;
+  if (typeof rawUrl !== "string" || !rawUrl.startsWith("data:")) {
+    return null;
+  }
+
+  const match = /^data:([^;]+);base64,/.exec(rawUrl);
+  const mimeType = match?.[1] || "image/png";
+  const isVideo =
+    proposal.payload?.generated_media_kind === "reel" ||
+    mimeType.startsWith("video/");
+  const ext = isVideo ? "mp4" : mimeType.includes("jpeg") ? "jpg" : "png";
+
+  const baseUrl = (
+    process.env.PUBLIC_APP_URL ||
+    process.env.RENDER_EXTERNAL_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    ""
+  ).replace(/\/+$/, "");
+
+  if (!baseUrl) {
+    return null;
+  }
+
+  const publicAppMediaUrl = `${baseUrl}/api/media/proposal/${encodeURIComponent(proposal.id)}`;
+
+  if (isConsumerKey(apiKey)) {
+    try {
+      const uploadRes = await callComposioMcpTool<{
+        data?: {
+          results?: Array<{
+            error?: string | null;
+            response?: {
+              id?: string;
+              data?: { id?: string; file?: { id?: string } };
+            };
+          }>;
+        };
+      }>(apiKey, "COMPOSIO_MULTI_EXECUTE_TOOL", {
+        tools: [
+          {
+            tool_slug: "GOOGLEDRIVE_UPLOAD_FROM_URL",
+            arguments: {
+              name: `veltor-${proposal.id}.${ext}`,
+              mime_type: mimeType,
+              source_url: publicAppMediaUrl,
+              supports_all_drives: true,
+            },
+          },
+        ],
+        sync_response_to_workbench: false,
+      });
+
+      const first = uploadRes.data?.results?.[0];
+      const fileId =
+        first?.response?.data?.id ??
+        first?.response?.data?.file?.id ??
+        first?.response?.id;
+
+      if (fileId) {
+        await callComposioMcpTool(apiKey, "COMPOSIO_MULTI_EXECUTE_TOOL", {
+          tools: [
+            {
+              tool_slug: "GOOGLEDRIVE_CREATE_PERMISSION",
+              arguments: {
+                file_id: fileId,
+                type: "anyone",
+                role: "reader",
+                supports_all_drives: true,
+              },
+            },
+          ],
+          sync_response_to_workbench: false,
+        });
+
+        return {
+          url: `https://drive.google.com/uc?export=download&id=${fileId}`,
+          isVideo,
+        };
+      }
+    } catch {
+      // Fall back to direct public Render media URL if Drive upload fails
+    }
+  }
+
+  return { url: publicAppMediaUrl, isVideo };
+}
+
+// Instagram: auto-resolve ig_user_id and run 2-step media container -> publish
   if (
     action === "INSTAGRAM_CREATE_POST" ||
     action === "INSTAGRAM_POST_IG_USER_MEDIA" ||
@@ -439,8 +531,18 @@ async function resolveComposioToolAndPayload(
       ];
     }
 
-    const imageUrl = String(payload.image_url ?? payload.media_url ?? "").trim();
-    const videoUrl = String(payload.video_url ?? "").trim();
+    let imageUrl = String(payload.image_url ?? payload.media_url ?? "").trim();
+    let videoUrl = String(payload.video_url ?? "").trim();
+    if (!imageUrl && !videoUrl) {
+      const uploaded = await uploadProposalMediaToGoogleDrive(apiKey, proposal);
+      if (uploaded) {
+        if (uploaded.isVideo) {
+          videoUrl = uploaded.url;
+        } else {
+          imageUrl = uploaded.url;
+        }
+      }
+    }
     if (!imageUrl && !videoUrl) {
       throw new Error(
         "Instagram requires a public image_url or video_url in the payload to create & publish a post."
