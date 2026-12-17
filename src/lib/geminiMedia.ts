@@ -121,36 +121,48 @@ async function generateHighQualityImage(
     };
   }
 
+  // Backup fallback if HF ZeroGPU is temporarily rate-limited
+  const seed = Math.floor(Math.random() * 1_000_000);
+  const pollUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+    enhancedPrompt
+  )}?width=${width}&height=${height}&nologo=true&seed=${seed}`;
+  const pollRes = await fetch(pollUrl);
+  if (pollRes.ok) {
+    const mimeType = pollRes.headers.get("content-type") || "image/jpeg";
+    const buffer = Buffer.from(await pollRes.arrayBuffer());
+    if (buffer.length > 0) {
+      return {
+        buffer,
+        mimeType,
+        note: "Generated via backup AI image fallback.",
+      };
+    }
+  }
+
   throw new Error("All image generation backends are temporarily busy.");
 }
 
 async function buildReelFromFluxScenes(prompt: string): Promise<Buffer> {
-  const scenePrompts = [
-    `Opening hook shot, ${prompt}, dramatic close-up detail, editorial fashion film still, 9:16 vertical`,
-    `Full outfit editorial lookbook shot, ${prompt}, confident model pose in minimalist concrete studio, 9:16 vertical`,
-    `Luxury brand campaign hero shot, ${prompt}, clean minimalist backdrop with crisp lighting, 9:16 vertical`,
-  ];
-
-  const scenes = await Promise.all(
-    scenePrompts.map((p) => generateHighQualityImage(p, 576, 1024))
+  // Generate 1 crisp hero image (avoids HF ZeroGPU 3x concurrent rate limits)
+  // and derive 3 distinct 9:16 cinematic camera movements (Hook detail, Full look, Hero outro)
+  const hero = await generateHighQualityImage(
+    `Editorial luxury fashion campaign photo, ${prompt}, 9:16 vertical framing`,
+    768,
+    1024
   );
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "veltor-reel-"));
   try {
-    const imgPaths: string[] = [];
-    for (let i = 0; i < scenes.length; i++) {
-      const ext = scenes[i].mimeType.includes("png") ? "png" : "jpg";
-      const filePath = path.join(tmpDir, `scene_${i}.${ext}`);
-      await fs.writeFile(filePath, scenes[i].buffer);
-      imgPaths.push(filePath);
-    }
+    const ext = hero.mimeType.includes("png") ? "png" : "jpg";
+    const heroPath = path.join(tmpDir, `hero.${ext}`);
+    await fs.writeFile(heroPath, hero.buffer);
 
     const outMp4 = path.join(tmpDir, "reel.mp4");
-    // 3 scenes x 3.5s each with Ken Burns zoom + 0.5s crossfades -> ~9.5s 1080x1920 9:16 MP4
+    // 3 distinct dynamic 9:16 camera shots from the hero frame + 0.5s crossfades -> ~9.5s 1080x1920 MP4
     const filterComplex = [
-      "[0:v]scale=1280:2276:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0015,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=88:s=1080x1920:fps=25,setsar=1[v0]",
-      "[1:v]scale=1280:2276:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='if(lte(zoom,1.0),1.12,max(1.001,zoom-0.0014))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=88:s=1080x1920:fps=25,setsar=1[v1]",
-      "[2:v]scale=1280:2276:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0015,1.12)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=88:s=1080x1920:fps=25,setsar=1[v2]",
+      "[0:v]scale=1440:2560:force_original_aspect_ratio=increase,crop=1080:1920:x='(iw-1080)/2':y='0',zoompan=z='min(zoom+0.0022,1.18)':x='iw/2-(iw/zoom/2)':y='ih*0.28-(ih/zoom/2)':d=88:s=1080x1920:fps=25,setsar=1[v0]",
+      "[0:v]scale=1440:2560:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='if(lte(zoom,1.0),1.16,max(1.001,zoom-0.0018))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=88:s=1080x1920:fps=25,setsar=1[v1]",
+      "[0:v]scale=1440:2560:force_original_aspect_ratio=increase,crop=1080:1920,zoompan=z='min(zoom+0.0015,1.12)':x='iw/2-(iw/zoom/2)':y='ih*0.55-(ih/zoom/2)':d=88:s=1080x1920:fps=25,setsar=1[v2]",
       "[v0][v1]xfade=transition=fade:duration=0.5:offset=3.0[v01]",
       "[v01][v2]xfade=transition=fade:duration=0.5:offset=6.0,format=yuv420p[vout]",
     ].join(";");
@@ -159,9 +171,7 @@ async function buildReelFromFluxScenes(prompt: string): Promise<Buffer> {
       "ffmpeg",
       [
         "-y",
-        "-loop", "1", "-t", "3.5", "-i", imgPaths[0],
-        "-loop", "1", "-t", "3.5", "-i", imgPaths[1],
-        "-loop", "1", "-t", "3.5", "-i", imgPaths[2],
+        "-i", heroPath,
         "-filter_complex", filterComplex,
         "-map", "[vout]",
         "-c:v", "libx264",
