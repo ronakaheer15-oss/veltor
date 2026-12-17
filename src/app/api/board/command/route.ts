@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { orchestrateBoardCommand } from "@/lib/gemini";
+import { autoGenerateMediaForProposals } from "@/lib/geminiMedia";
 import { persistOrchestrationMemory } from "@/lib/scheduler";
 import { addMessages, addProposals, appendAuditLog, readBoardState } from "@/lib/store";
 import { notifyProposalOnTelegram } from "@/lib/telegram";
@@ -47,7 +48,7 @@ export async function POST(req: NextRequest) {
     });
 
     const nowBase = Date.now();
-    const createdProposals: ApprovalProposal[] = orchestration.proposals.map((p, idx) => {
+    const rawProposals: ApprovalProposal[] = orchestration.proposals.map((p, idx) => {
       const exec = stateWithFounder.executives.find((e) => e.id === p.executiveId);
       return {
         id: `prop_${nowBase}_${idx}`,
@@ -64,6 +65,8 @@ export async function POST(req: NextRequest) {
         createdAt: new Date(nowBase + idx).toISOString(),
       };
     });
+
+    const createdProposals = await autoGenerateMediaForProposals(rawProposals);
 
     const createdMessages: BoardMessage[] = orchestration.responses.map((r, idx) => {
       const exec = stateWithFounder.executives.find((e) => e.id === r.executiveId);

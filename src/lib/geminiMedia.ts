@@ -1,4 +1,5 @@
 import { getRuntimeEnv } from "./store";
+import type { ApprovalProposal } from "./types";
 
 export interface GeneratedMediaResult {
   kind: "image" | "reel";
@@ -95,4 +96,74 @@ export async function generateGeminiMedia(params: {
     dataUrl: `data:video/mp4;base64,${buf.toString("base64")}`,
     note: "Generated 9:16 AI Reel with Gemini Veo 2.",
   };
+}
+
+export async function autoGenerateMediaForProposals(
+  proposals: ApprovalProposal[]
+): Promise<ApprovalProposal[]> {
+  const apiKey = getRuntimeEnv("GEMINI_API_KEY");
+  if (!apiKey) return proposals;
+
+  const updated: ApprovalProposal[] = [];
+  for (const prop of proposals) {
+    if (prop.platform !== "instagram" && prop.platform !== "youtube") {
+      updated.push(prop);
+      continue;
+    }
+
+    const prompt = String(
+      prop.payload?.media_prompt ??
+        prop.payload?.caption ??
+        prop.summary ??
+        prop.title
+    ).trim();
+
+    if (!prompt) {
+      updated.push(prop);
+      continue;
+    }
+
+    const wantsReel = /\b(reel|video|short|9:16)\b/i.test(
+      `${prop.title} ${prop.summary} ${prop.actionName}`
+    );
+
+    try {
+      const media = await generateGeminiMedia({
+        kind: wantsReel ? "reel" : "image",
+        prompt,
+      });
+      updated.push({
+        ...prop,
+        payload: {
+          ...prop.payload,
+          generated_media_kind: media.kind,
+          generated_media_url: media.dataUrl,
+          generated_media_note: media.note,
+        },
+      });
+    } catch {
+      if (wantsReel) {
+        try {
+          const fallbackImg = await generateGeminiMedia({
+            kind: "image",
+            prompt,
+          });
+          updated.push({
+            ...prop,
+            payload: {
+              ...prop.payload,
+              generated_media_kind: fallbackImg.kind,
+              generated_media_url: fallbackImg.dataUrl,
+              generated_media_note: `${fallbackImg.note} (Veo video unavailable on current tier; generated visual frame)`,
+            },
+          });
+          continue;
+        } catch {
+          // Keep proposal without generated media if quota/tier fails
+        }
+      }
+      updated.push(prop);
+    }
+  }
+  return updated;
 }
