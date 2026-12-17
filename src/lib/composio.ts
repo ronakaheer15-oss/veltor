@@ -1,4 +1,5 @@
-import { getRuntimeEnv } from "./store";
+import { autoGenerateMediaForProposals } from "./geminiMedia";
+import { getRuntimeEnv, updateProposal } from "./store";
 import type { ApprovalProposal, PlatformConnection, PlatformId } from "./types";
 
 const COMPOSIO_V3_BASE = "https://backend.composio.dev/api/v3";
@@ -347,7 +348,8 @@ export async function syncPlatformConnection(
 async function resolveComposioToolAndPayload(
   apiKey: string,
   proposal: ApprovalProposal,
-  connection: PlatformConnection
+  connection: PlatformConnection,
+  opts?: { baseUrl?: string }
 ): Promise<Array<{ toolSlug: string; args: Record<string, unknown> }>> {
   const action = proposal.actionName.trim().toUpperCase();
   const payload = { ...proposal.payload };
@@ -403,9 +405,29 @@ async function resolveComposioToolAndPayload(
 
 async function uploadProposalMediaToGoogleDrive(
   apiKey: string,
-  proposal: ApprovalProposal
+  proposal: ApprovalProposal,
+  requestBaseUrl?: string
 ): Promise<{ url: string; isVideo: boolean } | null> {
-  const rawUrl = proposal.payload?.generated_media_url;
+  let activeProposal = proposal;
+  let rawUrl = activeProposal.payload?.generated_media_url;
+
+  if (typeof rawUrl !== "string" || !rawUrl.startsWith("data:")) {
+    try {
+      const [generated] = await autoGenerateMediaForProposals([activeProposal]);
+      if (
+        generated &&
+        typeof generated.payload?.generated_media_url === "string" &&
+        generated.payload.generated_media_url.startsWith("data:")
+      ) {
+        activeProposal = generated;
+        rawUrl = generated.payload.generated_media_url;
+        await updateProposal(activeProposal.id, { payload: activeProposal.payload });
+      }
+    } catch {
+      // Ignore on-the-fly generation errors and check below
+    }
+  }
+
   if (typeof rawUrl !== "string" || !rawUrl.startsWith("data:")) {
     return null;
   }
@@ -413,7 +435,7 @@ async function uploadProposalMediaToGoogleDrive(
   const match = /^data:([^;]+);base64,/.exec(rawUrl);
   const mimeType = match?.[1] || "image/png";
   const isVideo =
-    proposal.payload?.generated_media_kind === "reel" ||
+    activeProposal.payload?.generated_media_kind === "reel" ||
     mimeType.startsWith("video/");
   const ext = isVideo ? "mp4" : mimeType.includes("jpeg") ? "jpg" : "png";
 
@@ -421,6 +443,7 @@ async function uploadProposalMediaToGoogleDrive(
     process.env.PUBLIC_APP_URL ||
     process.env.RENDER_EXTERNAL_URL ||
     process.env.NEXT_PUBLIC_APP_URL ||
+    requestBaseUrl ||
     ""
   ).replace(/\/+$/, "");
 
@@ -428,7 +451,7 @@ async function uploadProposalMediaToGoogleDrive(
     return null;
   }
 
-  const publicAppMediaUrl = `${baseUrl}/api/media/proposal/${encodeURIComponent(proposal.id)}`;
+  const publicAppMediaUrl = `${baseUrl}/api/media/proposal/${encodeURIComponent(activeProposal.id)}`;
 
   if (isConsumerKey(apiKey)) {
     try {
@@ -447,7 +470,7 @@ async function uploadProposalMediaToGoogleDrive(
           {
             tool_slug: "GOOGLEDRIVE_UPLOAD_FROM_URL",
             arguments: {
-              name: `veltor-${proposal.id}.${ext}`,
+              name: `veltor-${activeProposal.id}.${ext}`,
               mime_type: mimeType,
               source_url: publicAppMediaUrl,
               supports_all_drives: true,
@@ -479,8 +502,14 @@ async function uploadProposalMediaToGoogleDrive(
           sync_response_to_workbench: false,
         });
 
+        // For images, lh3.googleusercontent.com serves direct 200 OK bytes without redirects for Meta Graph API.
+        // For Reels/MP4 videos, publicAppMediaUrl serves direct video/mp4 bytes without Drive interstitials.
+        const directUrl = isVideo
+          ? publicAppMediaUrl
+          : `https://lh3.googleusercontent.com/d/${fileId}`;
+
         return {
-          url: `https://drive.google.com/uc?export=download&id=${fileId}`,
+          url: directUrl,
           isVideo,
         };
       }
@@ -534,7 +563,11 @@ async function uploadProposalMediaToGoogleDrive(
     let imageUrl = String(payload.image_url ?? payload.media_url ?? "").trim();
     let videoUrl = String(payload.video_url ?? "").trim();
     if (!imageUrl && !videoUrl) {
-      const uploaded = await uploadProposalMediaToGoogleDrive(apiKey, proposal);
+      const uploaded = await uploadProposalMediaToGoogleDrive(
+        apiKey,
+        proposal,
+        opts?.baseUrl
+      );
       if (uploaded) {
         if (uploaded.isVideo) {
           videoUrl = uploaded.url;
@@ -692,7 +725,8 @@ export async function readComposioLiveContext(
 
 export async function executeProposalAction(
   proposal: ApprovalProposal,
-  connectionOrList?: PlatformConnection | PlatformConnection[]
+  connectionOrList?: PlatformConnection | PlatformConnection[],
+  opts?: { baseUrl?: string }
 ): Promise<ComposioExecutionResult> {
   const connection = Array.isArray(connectionOrList)
     ? connectionOrList.find((c) => c.id === proposal.platform)
@@ -725,7 +759,12 @@ export async function executeProposalAction(
       ...connection,
       connectedAccountId: liveAccountId,
     };
-    const steps = await resolveComposioToolAndPayload(apiKey, proposal, effectiveConnection);
+    const steps = await resolveComposioToolAndPayload(
+      apiKey,
+      proposal,
+      effectiveConnection,
+      opts
+    );
 
     if (isConsumerKey(apiKey)) {
       const mcpRes = await callComposioMcpTool<{

@@ -55,7 +55,11 @@ export async function POST(
       payload: finalPayload,
     };
 
-    const execResult = await executeProposalAction(proposalToRun, currentState.connections);
+    const execResult = await executeProposalAction(
+      proposalToRun,
+      currentState.connections,
+      { baseUrl: req.nextUrl.origin }
+    );
 
     const { proposal, state: afterProposalState } = await updateProposal(id, {
       payload: finalPayload,
