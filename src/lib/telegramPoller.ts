@@ -1,5 +1,6 @@
 import { executeProposalAction } from "./composio";
 import { orchestrateBoardCommand } from "./gemini";
+import { autoGenerateMediaForProposals } from "./geminiMedia";
 import {
   addMessage,
   addMessages,
@@ -14,6 +15,7 @@ import {
   editTelegramMessageText,
   formatExecutiveReplyTelegram,
   formatProposalTelegramText,
+  sendProposalWithMediaToTelegram,
   sendTelegramMessage,
 } from "./telegram";
 import type { ApprovalProposal, BoardAttachment, BoardMessage } from "./types";
@@ -294,7 +296,7 @@ async function processTelegramText(opts: {
   });
 
   const nowBase = Date.now();
-  const createdProposals: ApprovalProposal[] = orchestration.proposals.map(
+  const rawProposals: ApprovalProposal[] = orchestration.proposals.map(
     (p, idx) => {
       const exec = stateWithFounder.executives.find(
         (e) => e.id === p.executiveId
@@ -315,6 +317,7 @@ async function processTelegramText(opts: {
       };
     }
   );
+  const createdProposals = await autoGenerateMediaForProposals(rawProposals);
 
   const createdMessages: BoardMessage[] = orchestration.responses.map(
     (r, idx) => {
@@ -389,12 +392,11 @@ async function processTelegramText(opts: {
         ? propExec.telegramChatId.trim()
         : chatId;
 
-    await sendTelegramMessage(
+    await sendProposalWithMediaToTelegram(
       targetToken,
       targetChat,
-      formatProposalTelegramText(proposal),
-      isGroup ? messageId : undefined,
-      buildProposalInlineKeyboard(proposal.id)
+      proposal,
+      isGroup ? messageId : undefined
     );
   }
 }

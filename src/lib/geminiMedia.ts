@@ -128,6 +128,17 @@ export async function autoGenerateMediaForProposals(
     );
 
     try {
+      const cleanPayload = { ...(prop.payload ?? {}) };
+      for (const urlKey of ["image_url", "media_url"] as const) {
+        const val = cleanPayload[urlKey];
+        if (
+          typeof val === "string" &&
+          /unsplash\.com|example\.com/i.test(val)
+        ) {
+          delete cleanPayload[urlKey];
+        }
+      }
+
       const media = await generateGeminiMedia({
         kind: wantsReel ? "reel" : "image",
         prompt,
@@ -135,7 +146,7 @@ export async function autoGenerateMediaForProposals(
       updated.push({
         ...prop,
         payload: {
-          ...prop.payload,
+          ...cleanPayload,
           generated_media_kind: media.kind,
           generated_media_url: media.dataUrl,
           generated_media_note: media.note,

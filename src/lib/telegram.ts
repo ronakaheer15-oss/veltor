@@ -133,6 +133,19 @@ export async function setTelegramWebhook(
 
 export function formatProposalTelegramText(proposal: ApprovalProposal): string {
   const entries = Object.entries(proposal.payload ?? {})
+    .filter(([k, v]) => {
+      if (
+        k === "generated_media_url" ||
+        k === "generated_media_kind" ||
+        k === "generated_media_note"
+      ) {
+        return false;
+      }
+      if (typeof v === "string" && /unsplash\.com|example\.com/i.test(v)) {
+        return false;
+      }
+      return true;
+    })
     .slice(0, 4)
     .map(([k, v]) => {
       const val = typeof v === "string" ? v : JSON.stringify(v);
@@ -170,6 +183,60 @@ export function buildProposalInlineKeyboard(proposalId: string): TelegramReplyMa
   };
 }
 
+export async function sendProposalWithMediaToTelegram(
+  botToken: string,
+  chatId: string,
+  proposal: ApprovalProposal,
+  replyToMessageId?: number
+): Promise<void> {
+  const token = botToken.trim();
+  const targetChat = chatId.trim();
+  if (!token || !targetChat) return;
+
+  const text = formatProposalTelegramText(proposal);
+  const keyboard = buildProposalInlineKeyboard(proposal.id);
+
+  const mediaUrl = proposal.payload?.generated_media_url;
+  const mediaKind = proposal.payload?.generated_media_kind;
+
+  if (typeof mediaUrl === "string" && mediaUrl.startsWith("data:")) {
+    const match = /^data:([^;]+);base64,([\s\S]+)$/.exec(mediaUrl);
+    if (match) {
+      const mimeType = match[1];
+      const base64Data = match[2];
+      const isVideo =
+        mediaKind === "reel" || mimeType.startsWith("video/");
+      const method = isVideo ? "sendVideo" : "sendPhoto";
+      const fieldName = isVideo ? "video" : "photo";
+      const ext = isVideo ? "mp4" : mimeType.includes("jpeg") ? "jpg" : "png";
+
+      try {
+        const buffer = Buffer.from(base64Data, "base64");
+        const blob = new Blob([buffer], { type: mimeType });
+        const form = new FormData();
+        form.append("chat_id", targetChat);
+        form.append(fieldName, blob, `veltor-${proposal.id}.${ext}`);
+        form.append("caption", text.slice(0, 1000));
+        form.append("reply_markup", JSON.stringify(keyboard));
+        if (replyToMessageId) {
+          form.append("reply_to_message_id", String(replyToMessageId));
+        }
+
+        const res = await fetch(`${TELEGRAM_API_BASE}/bot${token}/${method}`, {
+          method: "POST",
+          body: form,
+        });
+        const data = (await res.json()) as { ok?: boolean };
+        if (data.ok) return;
+      } catch {
+        // Fall through to text message fallback
+      }
+    }
+  }
+
+  await sendTelegramMessage(token, targetChat, text, replyToMessageId, keyboard);
+}
+
 export async function notifyProposalOnTelegram(
   executive: Executive,
   proposal: ApprovalProposal,
@@ -179,11 +246,10 @@ export async function notifyProposalOnTelegram(
   const targetChat = overrideChatId?.trim() || executive.telegramChatId?.trim();
   if (!executive.telegramBotToken || !targetChat) return;
 
-  await sendTelegramMessage(
+  await sendProposalWithMediaToTelegram(
     executive.telegramBotToken,
     targetChat,
-    formatProposalTelegramText(proposal),
-    replyToMessageId,
-    buildProposalInlineKeyboard(proposal.id)
+    proposal,
+    replyToMessageId
   );
 }

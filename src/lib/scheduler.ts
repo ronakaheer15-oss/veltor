@@ -1,4 +1,5 @@
 import { orchestrateBoardCommand } from "./gemini";
+import { autoGenerateMediaForProposals } from "./geminiMedia";
 import {
   addMessages,
   addProposals,
@@ -97,7 +98,7 @@ export async function runScheduledTask(schedule: ScheduleItem): Promise<void> {
   });
 
   const nowBase = Date.now();
-  const createdProposals: ApprovalProposal[] = orchestration.proposals.map((p, idx) => {
+  const rawProposals: ApprovalProposal[] = orchestration.proposals.map((p, idx) => {
     const exec = stateWithTrigger.executives.find((e) => e.id === p.executiveId);
     return {
       id: `prop_${nowBase}_${idx}`,
@@ -114,6 +115,7 @@ export async function runScheduledTask(schedule: ScheduleItem): Promise<void> {
       createdAt: new Date(nowBase + idx).toISOString(),
     };
   });
+  const createdProposals = await autoGenerateMediaForProposals(rawProposals);
 
   const createdMessages: BoardMessage[] = orchestration.responses.map((r, idx) => {
     const exec = stateWithTrigger.executives.find((e) => e.id === r.executiveId);

@@ -102,11 +102,11 @@ ${targetDirective}
 Governance Rule (CRITICAL):
 - Executives NEVER execute external or state-changing actions directly.
 - For ANY external action (sending Gmail emails, posting on Instagram, uploading/updating/commenting on YouTube, posting to Slack, creating Notion pages, scheduling Google Calendar events, or approving budget spend), you MUST emit a structured proposal in the "proposals" array for human-in-the-loop founder approval.
-- NEVER invent placeholder email addresses (like supplier@example.com, test@example.com) or fake URLs. Only propose GMAIL_SEND_EMAIL if you have a real, verified email address from the founder or from the Live Web Research results below. If no verified email address was found, list the researched supplier URLs/platforms and ask the founder or queue a Notion research page instead.
+- NEVER invent placeholder email addresses (like supplier@example.com, test@example.com) or fake/stock URLs (NEVER output images.unsplash.com or reused image_url / media_url links). Only propose GMAIL_SEND_EMAIL if you have a real, verified email address from the founder or from the Live Web Research results below. If no verified email address was found, list the researched supplier URLs/platforms and ask the founder or queue a Notion research page instead.
 - Every proposal's "platform" MUST be one of: gmail, instagram, youtube, slack, notion, calendar, and MUST be in that executive's allowedPlatforms when possible.
 - Use exact Composio tool slugs and payload fields:
   - GMAIL_SEND_EMAIL (payload: { recipient_email, subject, body })
-  - INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH (payload: { caption, image_url })
+  - INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH (payload: { caption, media_prompt } — ALWAYS write a fresh, idea-specific media_prompt describing the exact visual/reel scene for this request; do NOT include image_url unless the founder explicitly supplied a URL, because the server auto-generates the custom AI image/reel from media_prompt)
   - YOUTUBE_UPLOAD_VIDEO or YOUTUBE_POST_COMMENT (payload: { title, description, comment_text })
   - SLACK_SEND_MESSAGE (payload: { channel, markdown_text })
   - NOTION_CREATE_NOTION_PAGE (payload: { title, markdown })
@@ -301,7 +301,7 @@ function buildDemoProposalForPlatform(
         summary: `Publish a brand post supporting: "${message.slice(0, 60)}".`,
         payload: {
           caption: `Big news from our team! ${message.slice(0, 120)} — stay tuned for what's next. #Innovation #Launch`,
-          media_url: "https://images.unsplash.com/photo-1522071820081-009f0129c71c",
+          media_prompt: `High-fashion editorial product photography showcasing: ${message.slice(0, 140)}, studio lighting, sharp detail, clean modern composition`,
         },
         reasoning: "Visual social updates drive organic awareness and top-of-funnel engagement.",
       };
